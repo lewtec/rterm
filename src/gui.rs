@@ -2679,7 +2679,7 @@ fn paint_cell(
         painter.hline(
             cell_rect.x_range(),
             cell_rect.bottom() - 1.0,
-            egui::Stroke::new(1.0, fg),
+            egui::Stroke::new(1.0_f32, fg),
         );
     }
 }
@@ -2843,7 +2843,7 @@ fn paint_cell_background(
         painter.hline(
             cell_rect.x_range(),
             cell_rect.bottom() - 1.0,
-            egui::Stroke::new(1.0, fg),
+            egui::Stroke::new(1.0_f32, fg),
         );
     }
 }
