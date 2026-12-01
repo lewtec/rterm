@@ -39,7 +39,7 @@ fn decode_base64(data: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let mut out = Vec::with_capacity(data.len() / 4 * 3);
-    for chunk in data.chunks_exact(4) {
+    for chunk in data.as_chunks::<4>().0 {
         let mut pad = 0u8;
         let mut value = 0u32;
         for (index, byte) in chunk.iter().copied().enumerate() {
