@@ -443,7 +443,7 @@ impl RtermApp {
             self.fill = false;
             self.leave_fill(ctx);
         } else {
-            self.windowed_size = Some(ctx.input(|input| input.screen_rect().size()));
+            self.windowed_size = Some(ctx.input(|input| input.viewport_rect().size()));
             self.fill = true;
             self.enter_fill(ctx);
         }
@@ -521,7 +521,7 @@ impl RtermApp {
             &batch,
             self.fill,
             sheet_open,
-            ctx.wants_keyboard_input(),
+            ctx.egui_wants_keyboard_input(),
             kitty_flags,
             app_cursor,
         );
@@ -530,9 +530,10 @@ impl RtermApp {
 }
 
 impl eframe::App for RtermApp {
-    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         self.notch = crate::fill::sync(self.fill, &mut self.mac_fill, frame);
-        self.ensure_font(ctx);
+        self.ensure_font(&ctx);
         let sheet_open = self.store.editor.is_some() || self.settings_open;
         let terminal_ime = !sheet_open;
         if self.ime_terminal != terminal_ime {
@@ -550,22 +551,22 @@ impl eframe::App for RtermApp {
         if crate::mac_paste::take_command_v() {
             self.do_paste(rterm::paste::Gesture::CommandV);
         }
-        self.handle_input(ctx);
+        self.handle_input(&ctx);
         self.tab_rects.clear();
-        let panel = ctx.style().visuals.panel_fill;
+        let panel = ctx.global_style().visuals.panel_fill;
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(panel))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 self.chrome(ui);
                 if let Some(message) = self.store.catalog_error.clone() {
                     self.banner(ui, &message);
                 }
                 self.pane(ui);
             });
-        self.editor_window(ctx);
-        self.session_window(ctx);
-        self.settings_window(ctx);
-        self.ensure_font(ctx);
+        self.editor_window(&ctx);
+        self.session_window(&ctx);
+        self.settings_window(&ctx);
+        self.ensure_font(&ctx);
         self.sync_sessions();
         if self.paste.rx.is_some()
             || self.fingerprint_check.is_some()
@@ -736,7 +737,7 @@ impl RtermApp {
     fn place_menu(&mut self, ui: &mut egui::Ui) {
         if ui.button("Add Place…").clicked() {
             self.start_add();
-            ui.close_menu();
+            ui.close();
         }
         if ui
             .add_enabled(
@@ -746,7 +747,7 @@ impl RtermApp {
             .clicked()
         {
             self.store.reconnect_selected();
-            ui.close_menu();
+            ui.close();
         }
         ui.separator();
         for index in 0..10 {
@@ -761,17 +762,17 @@ impl RtermApp {
                 .clicked()
             {
                 self.store.select_place_at(index);
-                ui.close_menu();
+                ui.close();
             }
         }
         ui.separator();
         if ui.button("Toggle Debug Overlay").clicked() {
             self.store.debug_overlay = !self.store.debug_overlay;
-            ui.close_menu();
+            ui.close();
         }
         if ui.button("Reveal Catalog").clicked() {
             self.store.reveal_catalog();
-            ui.close_menu();
+            ui.close();
         }
     }
 
@@ -787,7 +788,7 @@ impl RtermApp {
         let state = self.store.tab_state(place.id);
         let response = ui.interact(
             visible,
-            ui.id().with(("tab", place.id)),
+            ui.scope_id().with(("tab", place.id)),
             pointer_sense(true),
         );
         let fill = if selected {
@@ -847,7 +848,7 @@ impl RtermApp {
         response.context_menu(|ui| {
             if ui.button("Reconnect").clicked() {
                 self.store.reconnect(place.id);
-                ui.close_menu();
+                ui.close();
             }
             if ui
                 .button("New session…")
@@ -855,7 +856,7 @@ impl RtermApp {
                 .clicked()
             {
                 self.open_new_session(place.id);
-                ui.close_menu();
+                ui.close();
             }
             let candidates = route::candidates(&place);
             if !candidates.is_empty() {
@@ -869,7 +870,7 @@ impl RtermApp {
                         if ui.radio(current, label).clicked() {
                             self.forced_routes.insert(place.id, route.clone());
                             self.store.reconnect(place.id);
-                            ui.close_menu();
+                            ui.close();
                         }
                     }
                 });
@@ -878,11 +879,11 @@ impl RtermApp {
                 self.settings_open = false;
                 self.wizard = None;
                 self.store.begin_edit(&place);
-                ui.close_menu();
+                ui.close();
             }
             if ui.button("Delete").clicked() {
                 self.store.delete(place.id);
-                ui.close_menu();
+                ui.close();
             }
         });
     }
@@ -932,7 +933,7 @@ impl RtermApp {
             .is_some_and(|attach| attach.shows_pane());
         if show {
             let font = self.terminal_font();
-            let galley = ui.ctx().fonts(|fonts| {
+            let galley = ui.ctx().fonts_mut(|fonts| {
                 fonts.layout_no_wrap("M".to_owned(), font.clone(), egui::Color32::WHITE)
             });
             let char_w = galley.size().x.max(1.0);
@@ -1642,7 +1643,7 @@ impl RtermApp {
                     egui::TextEdit::singleline(&mut draft.session)
                         .hint_text("session name, for example dev")
                         .desired_width(260.0)
-                        .id(egui::Id::new("new-session-name")),
+                        .id_salt("new-session-name"),
                 );
                 if draft.focus {
                     edit.request_focus();
@@ -1812,7 +1813,10 @@ impl RtermApp {
                     egui::ScrollArea::vertical()
                         .id_salt("settings-places")
                         .max_height(280.0)
-                        .drag_to_scroll(false)
+                        .scroll_source(egui::containers::scroll_area::ScrollSource {
+                            drag: egui::containers::scroll_area::DragScroll::Never,
+                            ..Default::default()
+                        })
                         .show(ui, |ui| {
                             if places.is_empty() {
                                 ui.label(egui::RichText::new("No places yet.").weak());
@@ -1911,7 +1915,7 @@ fn sheet(ctx: &egui::Context, id: &str, open: &mut bool, add: impl FnOnce(&mut e
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .frame(egui::Frame::window(&ctx.style()).inner_margin(16))
+        .frame(egui::Frame::window(&ctx.global_style()).inner_margin(16))
         .open(open)
         .show(ctx, add);
 }
@@ -1922,7 +1926,7 @@ fn place_field(ui: &mut egui::Ui, label: &str, text: &mut String, hint: &str) {
         egui::TextEdit::singleline(text)
             .hint_text(hint)
             .desired_width(260.0)
-            .id(egui::Id::new(label)),
+            .id_salt(label),
     );
     ui.end_row();
 }
@@ -2002,7 +2006,7 @@ fn identity_fields(ui: &mut egui::Ui, editor: &mut PlaceEditorState) {
                     .hint_text("SHA256:… learned on first connect")
                     .desired_width(320.0)
                     .font(egui::TextStyle::Monospace)
-                    .id(egui::Id::new("place-fingerprint")),
+                    .id_salt("place-fingerprint"),
             )
             .on_hover_text("SSH host key pinned to this node. Leave empty to learn.");
             ui.end_row();
@@ -2034,7 +2038,7 @@ fn routes_list(ui: &mut egui::Ui, routes: &mut Vec<Route>) {
                     .hint_text("host, IP or MagicDNS name")
                     .desired_width(240.0)
                     .font(egui::TextStyle::Monospace)
-                    .id(egui::Id::new(("route-host", index))),
+                    .id_salt(("route-host", index)),
             );
             if index == 0 {
                 ui.label(egui::RichText::new("endpoint").small().weak());
@@ -2248,7 +2252,7 @@ fn place_row(
     );
     let body = ui.interact(
         rect,
-        ui.id().with(("place-row", place.id)),
+        ui.scope_id().with(("place-row", place.id)),
         pointer_sense(true),
     );
     let edit_rect = egui::Rect::from_center_size(
@@ -2257,7 +2261,7 @@ fn place_row(
     );
     let edit = ui.interact(
         edit_rect,
-        ui.id().with(("place-edit", place.id)),
+        ui.scope_id().with(("place-edit", place.id)),
         egui::Sense::click(),
     );
     let delete_rect = egui::Rect::from_center_size(
@@ -2266,7 +2270,7 @@ fn place_row(
     );
     let delete = ui.interact(
         delete_rect,
-        ui.id().with(("place-delete", place.id)),
+        ui.scope_id().with(("place-delete", place.id)),
         egui::Sense::click(),
     );
     let fill = if dragging {
@@ -2401,7 +2405,7 @@ fn center_text(ui: &egui::Ui, rect: egui::Rect, title: &str, body: &str) {
 }
 
 fn failure_overlay(ui: &mut egui::Ui, rect: egui::Rect, message: &str) -> egui::Response {
-    let response = ui.interact(rect, ui.id().with(message), pointer_sense(false));
+    let response = ui.interact(rect, ui.scope_id().with(message), pointer_sense(false));
     ui.painter()
         .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(180));
     ui.painter().text(
@@ -2873,10 +2877,7 @@ fn liga_glyph(
             egui::Color32::from_rgba_premultiplied(a, a, a, a)
         })
         .collect();
-    let image = egui::ColorImage {
-        size: [coverage.width, coverage.height],
-        pixels,
-    };
+    let image = egui::ColorImage::new([coverage.width, coverage.height], pixels);
     let texture = ctx.load_texture(
         format!("liga-{glyph_id}-{}", px.to_bits()),
         image,
@@ -2910,8 +2911,10 @@ fn mark_ime(ui: &egui::Ui, cursor: egui::Rect) {
         .unwrap_or_default();
     ui.ctx().output_mut(|output| {
         output.ime = Some(egui::output::IMEOutput {
+            purpose: egui::IMEPurpose::Terminal,
             rect: to_global * cursor,
             cursor_rect: to_global * cursor,
+            should_interrupt_composition: false,
         });
     });
 }
@@ -2934,6 +2937,7 @@ fn wheel_pane(
                     unit,
                     delta,
                     modifiers,
+                    ..
                 } => Some((*unit, delta.y, modifiers.shift)),
                 _ => None,
             })
