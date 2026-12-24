@@ -1953,7 +1953,7 @@ version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "arboard",
- "block2 0.5.1",
+ "block2 0.6.2",
  "eframe",
  "image",
  "notify",
