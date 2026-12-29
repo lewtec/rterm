@@ -22,14 +22,7 @@ pub fn main() -> u8 {
         let catalog = rterm.catalog.CatalogIo.system()
         let store = rterm.store.AppStore.new(catalog)
         let handle = rterm.app.start_ui(move store)
-        let code = ui.run<u64, rterm.app.Msg>(
-            "rterm",
-            1100.0,
-            720.0,
-            handle,
-            { h: u64, mut v: ui.View<rterm.app.Msg> => rterm.app.draw_handle(h, mut v) },
-            { mut h: u64, move m: rterm.app.Msg, move cmds: ui.Cmds<rterm.app.Msg> => rterm.app.on_handle(h, move m, move cmds) },
-        )
+        let code = rterm.app.run_ui(handle)
         rterm.app.finish_ui(handle)
         code
     }

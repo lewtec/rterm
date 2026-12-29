@@ -12,9 +12,7 @@ export VERSION="$version"
 mkdir -p "$root/artifacts"
 bash "$root/scripts/build-target.sh" android-arm64-apk "$root/artifacts/rterm-$version-android-arm64.apk"
 bash "$root/scripts/build-target.sh" ios-arm64-ipa "$root/artifacts/rterm-$version-ios-arm64.ipa"
-if [[ ! -f "$root/artifacts/rterm-$version.dmg" ]]; then
-  VERSION="$version" bash "$root/scripts/package-dmg.sh"
-fi
+VERSION="$version" bash "$root/scripts/package-dmg.sh"
 # bloody-apps stages temporary builds under <app>/dist; keep dist clean so
 # GoReleaser can own it for the main build matrix.
 rm -rf "$root/dist"

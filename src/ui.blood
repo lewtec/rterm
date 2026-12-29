@@ -77,7 +77,6 @@ pub struct LivePane {
 pub struct RtermUi {
     pub store: rterm.store.AppStore,
     pub live: Option<LivePane>,
-    pub polling: bool,
     pub notice: Option<str>,
     pub show_routes: bool,
     pub new_session_open: bool,
@@ -91,7 +90,6 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
     let ui = RtermUi {
         store,
         live: .None,
-        polling: false,
         notice: .None,
         show_routes: false,
         new_session_open: false,
@@ -194,12 +192,14 @@ fn attach_place(
         .Some(rterm.driver.verbose_log_path(id, generation))
     }
     let launched = rterm.driver.launch(place, mut_route.clone(), verbose.clone())
-    let rows: u64 = 32u64
-    let cols: u64 = 100u64
-    let pane = ui.terminal.PaneState.new(rows, cols, .Dark)
     let metrics = ui.terminal.CellMetrics.default_mono()
+    // The runner window starts at 1100x720 logical points; leave room for the
+    // toolbar, tabs, selected label, and root padding above the terminal pane.
+    let size = ui.terminal.CellMetrics.grid_for(metrics, 1084.0f32, 560.0f32)
+    let rows = size.rows
+    let cols = size.cols
+    let pane = ui.terminal.PaneState.new(rows, cols, .Dark)
     pane.set_metrics(metrics, 13.0)
-    let size = vt.GridSize.new(rows, cols)
     let unset: Vec<str> = Vec.new()
     for pair in std.sys.Env.vars() {
         if pair.0.starts_with("HERDR_") {
@@ -392,18 +392,7 @@ fn next_route_kind(kind: rterm.route.RouteKind) -> rterm.route.RouteKind {
     }
 }
 
-fn schedule_poll(mut state: RtermUi, mut cmds: ui.Cmds<Msg>) {
-    if !state.polling {
-        state.polling = true
-        cmds.after(std.time.millis(16i64), Msg.Poll)
-    }
-}
-
-pub fn on_ui(
-    mut state: RtermUi,
-    move msg: Msg,
-    mut cmds: ui.Cmds<Msg>,
-) needs {
+pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
@@ -413,12 +402,10 @@ pub fn on_ui(
     std.sys.Random,
     std.sys.Clock,
 } {
-    schedule_poll(mut state, mut cmds)
     match move msg {
         .Poll => {
             poll_live(mut state)
             state.store.poll_fs()
-            cmds.after(std.time.millis(16i64), .Poll)
         },
         .Select(index) => {
             state.store.select_place_at(index)
@@ -1035,11 +1022,20 @@ pub fn draw_handle(h: u64, mut v: ui.View<Msg>) {
     std.hot.box_put<RtermUi>(h, move state)
 }
 
-pub fn on_handle(
-    h: u64,
+fn shell_runner(_handle: u64, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window(ui.app.MAIN, "rterm", 1100.0, 720.0)
+    sh.every("rterm-poll", std.time.millis(16i64), Msg.Poll)
+}
+
+fn draw_runner(_id: ui.app.Main, handle: u64, mut v: ui.View<Msg>) {
+    draw_handle(handle, mut v)
+}
+
+fn on_runner(
+    mut handle: u64,
     move m: Msg,
-    move cmds: ui.Cmds<Msg>,
-) -> ui.Cmds<Msg> needs {
+    mut _cmds: ui.Cmds<Msg>,
+) needs {
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
@@ -1049,10 +1045,35 @@ pub fn on_handle(
     std.sys.Random,
     std.sys.Clock,
 } {
-    let state = std.hot.box_take<RtermUi>(h)
-    on_ui(mut state, move m, mut cmds)
-    std.hot.box_put<RtermUi>(h, move state)
-    cmds
+    let state = std.hot.box_take<RtermUi>(handle)
+    on_ui(mut state, move m)
+    std.hot.box_put<RtermUi>(handle, move state)
+}
+
+pub fn run_ui(handle: u64) -> u8 needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    let state = handle
+    let opened = false
+    while r.next(mut state, shell_runner, draw_runner, on_runner) {
+        if !opened {
+            if !r.is_open(ui.app.MAIN) {
+                return 2u8
+            }
+            opened = true
+        }
+    }
+    0u8
 }
 
 pub fn finish_ui(handle: u64) needs { pty.PtySys, std.os.Libc } {
