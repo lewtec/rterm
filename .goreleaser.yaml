@@ -4,36 +4,32 @@
 version: 2
 project_name: rterm
 
-# Same matrix as refactree-rs. The default command is cargo zigbuild.
-# Darwin still needs an Apple SDK; zig does not ship one.
+# Blood builds via the zig builder + scripts/goreleaser-blood.sh: the shim maps
+# GoReleaser's zig targets to bloody-apps target builds (pure-Blood WindowHost
+# backends cross-compiled with zig cc, no host SDK). Mobile artifacts and the
+# styled DMG are produced by scripts/release-extras.sh before the builds run.
 before:
   hooks:
-    - bash scripts/macos-sdk.sh
+    - bash scripts/prepare-bloody-cc.sh >/dev/null
+    - bash scripts/release-extras.sh "{{ .Version }}"
 
 builds:
   - id: rterm
-    builder: rust
+    builder: zig
     binary: rterm
+    tool: scripts/goreleaser-blood.sh
+    command: build
     flags:
-      - --locked
       - --release
     targets:
-      - x86_64-unknown-linux-gnu
-      - aarch64-unknown-linux-gnu
-      - x86_64-apple-darwin
-      - aarch64-apple-darwin
-      - x86_64-pc-windows-gnu
-      - aarch64-pc-windows-gnullvm
+      - x86_64-linux-gnu
+      - aarch64-linux-gnu
+      - x86_64-macos
+      - aarch64-macos
+      - x86_64-windows-gnu
+      - aarch64-windows-gnu
     env:
       - RTERM_VERSION={{ .Version }}
-      - >-
-        {{- if eq .Os "darwin" -}}
-        SDKROOT={{ .Env.HOME }}/.cache/rterm/MacOSX14.5.sdk
-        {{- end -}}
-      - >-
-        {{- if eq .Os "darwin" -}}
-        MACOSX_DEPLOYMENT_TARGET=14.0
-        {{- end -}}
 
 archives:
   - formats: [tar.gz]
@@ -53,6 +49,8 @@ checksum:
   algorithm: sha256
   extra_files:
     - glob: artifacts/*.dmg
+    - glob: artifacts/*.apk
+    - glob: artifacts/*.ipa
 
 snapshot:
   version_template: "{{ .Tag }}-next"
@@ -70,6 +68,8 @@ changelog:
 release:
   extra_files:
     - glob: artifacts/*.dmg
+    - glob: artifacts/*.apk
+    - glob: artifacts/*.ipa
   footer: >-
 
     ---

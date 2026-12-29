@@ -1,0 +1,122 @@
+namespace rterm.route
+
+fn test_place(host: str) -> rterm.place.Place needs { std.sys.Env, std.sys.Random } {
+    rterm.place.Place.new("ada", host, rterm.Backend.Herdr, .None)
+}
+
+test "kinds round trip" {
+    for kind in ROUTE_KINDS {
+        assert RouteKind.parse(kind.as_str()) == .Some(kind)
+    }
+    assert RouteKind.parse("nope") == .None
+}
+
+test "candidates keep saved order and try last first" {
+    provide { std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Process.Test } {
+        let place = test_place("riverwood")
+        let routes: Vec<Route> = Vec.new()
+        routes.push(Route.direct("riverwood"))
+        routes.push(Route.direct("100.64.0.7"))
+        routes.push(Route.mdns("riverwood.local"))
+        place.routes = routes
+        let got = candidates(place)
+        assert got[0] == Route.direct("riverwood")
+        assert got[1] == Route.direct("100.64.0.7")
+        assert got[2] == Route.mdns("riverwood.local")
+
+        let last_routes: Vec<Route> = Vec.new()
+        last_routes.push(Route.direct("100.64.0.7"))
+        last_routes.push(Route {
+            kind: RouteKind.Mdns,
+            host: "riverwood.local",
+            port: .None,
+            last: true,
+        })
+        place.routes = last_routes
+        let ordered = candidates(place)
+        assert ordered[0].host == "riverwood.local"
+        assert ordered[1].host == "100.64.0.7"
+    }
+}
+
+test "remember and merge preserve order and one last" {
+    let routes: Vec<Route> = Vec.new()
+    routes.push(Route.direct("a"))
+    routes.push(Route.direct("b"))
+    remember(mut routes, Route.direct("b"))
+    assert !routes[0].last
+    assert routes[1].last
+    remember(mut routes, Route.direct("c"))
+    assert routes.len() == 3u64
+    assert routes[2].last
+    assert !routes[0].last && !routes[1].last
+}
+
+test "merge keeps existing order and applies incoming last" {
+    let routes: Vec<Route> = Vec.new()
+    routes.push(Route.direct("a"))
+    let incoming: Vec<Route> = Vec.new()
+    incoming.push(Route {
+        kind: RouteKind.Direct,
+        host: "b",
+        port: .None,
+        last: true,
+    })
+    incoming.push(Route.direct("a"))
+    rterm.route.merge(mut routes, incoming)
+    assert routes.len() == 2u64
+    assert routes[0].host == "a"
+    assert routes[1].host == "b"
+    assert routes[1].last
+}
+
+test "mdns names" {
+    assert mdns_name("whiterun") == .Some("whiterun.local")
+    assert mdns_name("whiterun.home.arpa") == .Some("whiterun.local")
+    assert mdns_name("riverwood.local") == .None
+    assert mdns_name("192.168.1.7") == .None
+    assert mdns_name("fd7a::1") == .None
+    assert mdns_name("lucao.whiterun@cloud.shellhub.io") == .None
+}
+
+test "tailscale matches hostname and magic dns" {
+    let json = r#"{
+        "Self": {
+            "HostName": "laptop",
+            "DNSName": "laptop.tailnet.ts.net.",
+            "TailscaleIPs": ["100.64.0.1"],
+            "Online": true
+        },
+        "Peer": {
+            "one": {
+                "HostName": "whiterun",
+                "DNSName": "whiterun.tailnet.ts.net.",
+                "TailscaleIPs": ["100.64.0.7", "fd7a::7"],
+                "Online": false
+            },
+            "two": {
+                "HostName": "riften",
+                "DNSName": "riften.tailnet.ts.net.",
+                "TailscaleIPs": ["100.64.0.9"],
+                "Online": true
+            }
+        }
+    }"#
+    let routes = routes_for_peer(json, "whiterun")
+    assert routes.len() == 3u64
+    assert routes[0] == Route.tailscale("whiterun.tailnet.ts.net")
+    assert routes[1] == Route.tailscale("100.64.0.7")
+    assert routes[2] == Route.tailscale("fd7a::7")
+    assert routes_for_peer(json, "100.64.0.9")[0].host == "riften.tailnet.ts.net"
+    assert routes_for_peer(json, "nobody").len() == 0u64
+    assert routes_for_peer("not json", "whiterun").len() == 0u64
+}
+
+test "tailscale online peers come first" {
+    let json = r#"{"Peer": {
+        "a": {"HostName": "whiterun", "DNSName": "whiterun.off.ts.net.", "TailscaleIPs": ["100.0.0.1"], "Online": false},
+        "b": {"HostName": "whiterun", "DNSName": "whiterun.on.ts.net.", "TailscaleIPs": ["100.0.0.2"], "Online": true}
+    }}"#
+    let routes = routes_for_peer(json, "whiterun")
+    assert routes[0].host == "whiterun.on.ts.net"
+}

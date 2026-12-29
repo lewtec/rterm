@@ -28,13 +28,13 @@ Attach is the only verb that starts a place. The menu item Reconnect runs attach
 
 ## Product
 
-rterm is a desktop app for macOS and Linux. It supervises detachable remote sessions. It is not a general local-shell terminal.
+rterm is a desktop app for macOS, Linux, and Windows. It supervises detachable remote sessions. It is not a general local-shell terminal.
 
 The remote session is the source of truth. The local process is disposable.
 
 Destinations must already run a detachable session tool: herdr, tmux, or screen.
 
-v1 runs on macOS 14 and on Linux. Windows is out of scope. A later release still follows these rules until you change this file.
+v1 runs on macOS 14 and on Linux. The Blood port also builds Windows desktop binaries and packages Android arm64 APK and iOS arm64 IPA artifacts with bloody-apps; mobile runtime behavior is not part of the v1 desktop contract until verified. A later release still follows these rules until you change this file.
 
 ## Place
 
@@ -256,12 +256,12 @@ Do not use `~/.config`. Do not use `UserDefaults` as the store.
 
 | Layer | Choice |
 | --- | --- |
-| Chrome | egui (eframe) for tabs, the editor, and overlays |
-| Pane | vt100 screen on a PTY |
+| Chrome | Blood `ui` (`ui.run`, `ui.View`) in `src/ui.blood` for tabs, the editor, and overlays |
+| Pane | `ui.terminal` (`PaneState`, `LocalSession`) on a PTY with `vt` |
 | SSH | `/usr/bin/ssh` as a child of that PTY. If that path is missing, `ssh` on `PATH` |
 | Bundle id | `br.tec.lew.rterm` |
-| Toolchain | Rust 1.93.0 via mise. Linux local builds use conda gcc and binutils |
-| Release | GoReleaser links with zig for its default Rust targets |
+| Toolchain | Blood 0.0.26 via mise, zig 0.16.0, and `lucasew/bloody-apps` (pure-Blood WindowHost backends + zig-cc self-driver). No Rust toolchain, Apple SDK, or Android SDK |
+| Release | GoReleaser `builder: zig` through `scripts/goreleaser-blood.sh`; the release hook builds Android arm64 APK, iOS arm64 IPA, and the universal DMG with bloody-apps |
 
 Do not use librio or rio-vt.
 

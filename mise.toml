@@ -1,45 +1,45 @@
-# Rust toolchain via mise. Linux builds use the conda gcc/binutils
-# prefixes because the host `cc` shim is not a compiler rustc can run.
+# Blood toolchain + zig cross compiler. `blood` compiles rterm, while
+# `bloody-apps` (built on first use by scripts/prepare-bloody-cc.sh) supplies
+# the pure-Blood WindowHost backends and the zig-cc self-driver used for every
+# target. No host Rust toolchain or Apple/Android SDK is required.
 [tools]
-rust = { version = "1.100.1", components = ["rustfmt", "clippy"] }
+"github:anomalyco/blood" = "0.0.26"
+zig = "0.16.0"
 # Go is only for packaging/dmg: the pure-Go HFS+ and .DS_Store writer that
 # builds the installer DMG on any host.
 go = "1.27.4"
 goreleaser = "2.20.3"
 svu = "3.4.4"
-zig = "0.16.0"
-"ubi:rust-cross/cargo-zigbuild" = "0.24.0"
-"conda:gcc" = { version = "16.2.0", os = ["linux"] }
-"conda:binutils" = { version = "2.46.1", os = ["linux"] }
 
 [tasks.install]
-description = "Fetch Cargo dependencies"
-run = "bash scripts/cargo.sh fetch --locked"
+description = "Fetch Blood dependencies and prepare the zig/bloody-apps toolchain"
+run = '''
+set -euo pipefail
+blood pkg fetch --locked 2>/dev/null || blood pkg lock --offline 2>/dev/null || true
+bash scripts/prepare-bloody-cc.sh >/dev/null
+go -C packaging/dmg mod download
+'''
 
-[tasks.fmt]
-description = "Format Rust sources"
-run = "bash scripts/cargo.sh fmt --all"
-
-[tasks."fmt:check"]
-description = "Check Rust formatting"
-run = "bash scripts/cargo.sh fmt --all -- --check"
+[tasks.check]
+description = "Typecheck and ownership-check the Blood package"
+run = "bash scripts/blood.sh check rterm.main"
 
 [tasks.lint]
-description = "Run clippy"
-run = "bash scripts/cargo.sh clippy --all-targets --locked -- -D warnings"
+description = "Run Blood soundness, style, and dead-code lints"
+run = "bash scripts/blood.sh lint ."
 
 [tasks.test]
-description = "Run library tests"
-run = "bash scripts/cargo.sh test --locked"
+description = "Run the native Blood test suite"
+run = "bash scripts/blood.sh test --release ."
 
 [tasks.build]
-description = "Release-build the rterm binary"
-run = "bash scripts/cargo.sh build --locked --release"
+description = "Release-build the rterm binary with Blood"
+run = "bash scripts/blood.sh build rterm.main --release -o build/rterm"
 
 [tasks.run]
 description = "Build and launch rterm"
 alias = "default"
-run = "bash scripts/cargo.sh run --locked"
+run = "bash scripts/blood.sh run rterm.main --release"
 
 [tasks.package]
 description = "Build a styled installer DMG into artifacts/ (Linux or macOS)"
@@ -64,8 +64,8 @@ description = "Validate .goreleaser.yaml"
 run = "goreleaser check"
 
 [tasks.ci]
-description = "Format, lint, test, build, and check packaging"
-depends = ["fmt:check", "lint", "test", "build", "package:check"]
+description = "Check, lint, test, build, and check packaging"
+depends = ["check", "lint", "test", "build", "package:check", "release:check"]
 
 [tasks.release]
 description = "Tag with svu and publish with GoReleaser"
@@ -86,11 +86,7 @@ if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
 fi
 git tag "$TAG"
 rm -rf artifacts
-if ! VERSION="$TAG" bash scripts/package-dmg.sh; then
-  git tag -d "$TAG"
-  exit 1
-fi
-if ! goreleaser release --clean; then
+if ! VERSION="$TAG" goreleaser release --clean; then
   git tag -d "$TAG"
   exit 1
 fi

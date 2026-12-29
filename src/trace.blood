@@ -1,0 +1,122 @@
+/// Turns ssh verbose log lines into progress events and crumbs.
+namespace rterm.trace
+
+@derive(Eq, Show)
+pub enum Event {
+    Progress(str),
+    RevealTerminal,
+}
+
+pub fn event(raw_line: str) -> Option<Event> {
+    let line = normalize(raw_line)
+    if line.is_empty() {
+        return .None
+    }
+    if needs_terminal(line) {
+        return .Some(Event.RevealTerminal)
+    }
+    match headline(line) {
+        .Some(text) => .Some(Event.Progress(text)),
+        .None => .None,
+    }
+}
+
+pub fn crumb(raw_line: str) -> Option<str> {
+    let line = normalize(raw_line)
+    if line.is_empty() { .None } else { .Some(line) }
+}
+
+fn needs_terminal(line: str) -> bool {
+    line.contains("Next authentication method: password")
+        || line.contains("Next authentication method: keyboard-interactive")
+        || line.contains("The authenticity of host")
+        || line.starts_with("Enter passphrase")
+}
+
+fn headline(line: str) -> Option<str> {
+    match suffix_after("Connecting to ", line) {
+        .Some(host) => return .Some(std.text.concat("Connecting to ", short_host(host))),
+        .None => (),
+    }
+    if line.contains("Connection established.") {
+        return .Some("Connected")
+    }
+    match suffix_after("Authenticating to ", line) {
+        .Some(rest) => return .Some(std.text.concat("Authenticating to ", short_host(rest))),
+        .None => (),
+    }
+    if line.contains("Offering public key") {
+        return .Some("Offering key")
+    }
+    if line.contains("Server accepts key") {
+        return .Some("Key accepted")
+    }
+    match suffix_after("Authenticated to ", line) {
+        .Some(rest) => return .Some(std.text.concat("Authenticated to ", short_host(rest))),
+        .None => (),
+    }
+    if line.contains("Sending command:") {
+        return .Some("Waiting for remote")
+    }
+    if line.contains("Could not resolve hostname") {
+        if line.starts_with("ssh: ") {
+            return .Some(line[5u64..].clone())
+        }
+        return .Some(line.clone())
+    }
+    if line.contains("Connection timed out") || line.contains("Connection refused") {
+        return .Some(line.clone())
+    }
+    if line.contains("Permission denied") {
+        return .Some("Permission denied")
+    }
+    if line.contains("Host key verification failed") {
+        return .Some("Host key verification failed")
+    }
+    .None
+}
+
+fn normalize(raw: str) -> str {
+    let line = std.text.trim(raw)
+    if line.starts_with("debug1: ") {
+        line[8u64..].clone()
+    } else if line.starts_with("debug2: ") {
+        line[8u64..].clone()
+    } else {
+        line.clone()
+    }
+}
+
+fn suffix_after(marker: str, line: str) -> Option<str> {
+    let index: u64 = match try std.text.find(line, marker) {
+        .Ok(value) => value,
+        .Err(_) => return .None,
+    }
+    let rest = std.text.trim(line[index + marker.len()..line.len()])
+    if rest.is_empty() {
+        .None
+    } else {
+        .Some(rest.clone())
+    }
+}
+
+fn short_host(raw: str) -> str {
+    let value: str = raw.clone()
+    match try std.text.find(value, " using ") {
+        .Ok(index) => value = value[0u64..index].clone(),
+        .Err(_) => (),
+    }
+    match try std.text.find(value, " as ") {
+        .Ok(index) => return std.text.trim(value[0u64..index]).clone(),
+        .Err(_) => (),
+    }
+    match try std.text.find(value, "[") {
+        .Ok(index) => value = value[0u64..index].clone(),
+        .Err(_) => (),
+    }
+    match try std.text.find(value, " port ") {
+        .Ok(index) => value = value[0u64..index].clone(),
+        .Err(_) => (),
+    }
+    std.text.trim_matches(value, " \t\r\n\u{b}\u{c}._(")
+}

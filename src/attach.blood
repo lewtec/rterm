@@ -1,0 +1,190 @@
+/// Attach lifecycle: connecting, live, failed, reconnect generations and timeouts.
+namespace rterm.attach
+
+pub const CONNECTING_TITLE: str = "Connecting…"
+pub const CONNECT_TIMEOUT_SECONDS: u64 = 5u64
+pub const MAX_CONNECT_ATTEMPTS: u32 = 3u32
+pub const TIMED_OUT_MESSAGE: str = "connection timed out"
+
+@derive(Eq, Show)
+pub enum TabState {
+    Idle,
+    Attaching,
+    Live,
+    Failed(str),
+}
+
+@derive(Eq, Show)
+pub enum AttachExit {
+    Clean,
+    Failed(str),
+}
+
+pub fn classify_exit(code: Option<i32>) -> AttachExit {
+    match code {
+        .Some(0i32) => AttachExit.Clean,
+        .None => AttachExit.Failed("process died"),
+        .Some(code) => AttachExit.Failed("exited ($code)"),
+    }
+}
+
+@derive(Eq, Show)
+pub enum Phase {
+    Idle,
+    Attaching(str),
+    Live,
+    Failed(str),
+}
+
+@derive(Eq, Show)
+pub struct PlaceAttach {
+    priv phase: Phase,
+    priv generation: u32,
+    priv connect_attempt: u32,
+}
+
+pub fn PlaceAttach.new() -> PlaceAttach {
+    PlaceAttach {
+        phase: Phase.Idle,
+        generation: 0u32,
+        connect_attempt: 0u32,
+    }
+}
+
+pub fn PlaceAttach.phase(attach: PlaceAttach) -> Phase {
+    attach.phase.clone()
+}
+
+pub fn PlaceAttach.generation(attach: PlaceAttach) -> u32 {
+    attach.generation
+}
+
+pub fn PlaceAttach.connect_attempt(attach: PlaceAttach) -> u32 {
+    attach.connect_attempt
+}
+
+pub fn PlaceAttach.shows_pane(attach: PlaceAttach) -> bool {
+    attach.phase is Phase.Attaching(_) | Phase.Live
+}
+
+pub fn PlaceAttach.connect_headline(attach: PlaceAttach) -> Option<str> {
+    match attach.phase {
+        Phase.Attaching(title) => .Some(title.clone()),
+        _ => .None,
+    }
+}
+
+pub fn PlaceAttach.tab_state(attach: PlaceAttach) -> TabState {
+    match attach.phase {
+        Phase.Idle => TabState.Idle,
+        Phase.Attaching(_) => TabState.Attaching,
+        Phase.Live => TabState.Live,
+        Phase.Failed(message) => TabState.Failed(message.clone()),
+    }
+}
+
+pub fn PlaceAttach.is_connecting(attach: PlaceAttach) -> bool {
+    match attach.connect_headline() {
+        .Some(title) => is_connecting_headline(title),
+        .None => false,
+    }
+}
+
+pub fn PlaceAttach.select(mut attach: PlaceAttach) {
+    if attach.phase == Phase.Idle {
+        attach.begin_connect(false)
+    }
+}
+
+pub fn PlaceAttach.reconnect(mut attach: PlaceAttach) {
+    attach.begin_connect(true)
+}
+
+pub fn PlaceAttach.refresh(mut attach: PlaceAttach) {
+    attach.generation = attach.generation + 1u32
+}
+
+pub fn PlaceAttach.note_progress(mut attach: PlaceAttach, headline: str) {
+    let current: str = match attach.phase {
+        Phase.Attaching(title) => title.clone(),
+        _ => return,
+    }
+    if current == headline {
+        return
+    }
+    if current != CONNECTING_TITLE && headline == CONNECTING_TITLE {
+        return
+    }
+    attach.phase = Phase.Attaching(headline.clone())
+}
+
+pub fn PlaceAttach.note_tty(mut attach: PlaceAttach) {
+    if attach.phase is Phase.Attaching(_) {
+        attach.phase = Phase.Live
+    }
+}
+
+pub fn PlaceAttach.sleep(mut attach: PlaceAttach) {
+    attach.phase = Phase.Idle
+}
+
+pub fn PlaceAttach.fail_connect_timeout(mut attach: PlaceAttach) {
+    if attach.is_connecting() {
+        attach.phase = Phase.Failed(TIMED_OUT_MESSAGE)
+    }
+}
+
+pub fn PlaceAttach.set_connect_attempt(mut attach: PlaceAttach, value: u32) {
+    attach.connect_attempt = value
+}
+
+pub fn PlaceAttach.note_connect_timeout(mut attach: PlaceAttach) {
+    if !attach.is_connecting() {
+        return
+    }
+    if attach.connect_attempt >= MAX_CONNECT_ATTEMPTS {
+        attach.fail_connect_timeout()
+        return
+    }
+    let next = attach.connect_attempt + 1u32
+    attach.reconnect()
+    attach.connect_attempt = next
+}
+
+pub fn PlaceAttach.handle_exit(mut attach: PlaceAttach, code: Option<i32>, generation: Option<u32>) {
+    match generation {
+        .Some(value) => if value != attach.generation { return },
+        .None => (),
+    }
+    match attach.phase {
+        Phase.Attaching(_) | Phase.Live => {
+            match classify_exit(code) {
+                AttachExit.Clean => attach.phase = Phase.Idle,
+                AttachExit.Failed(message) => attach.phase = Phase.Failed(message),
+            }
+        },
+        Phase.Idle | Phase.Failed(_) => (),
+    }
+}
+
+pub fn PlaceAttach.fail(mut attach: PlaceAttach, message: str, generation: Option<u32>) {
+    match generation {
+        .Some(value) => if value != attach.generation { return },
+        .None => (),
+    }
+    if attach.phase is Phase.Attaching(_) | Phase.Live {
+        attach.phase = Phase.Failed(message.clone())
+    }
+}
+
+fn PlaceAttach.begin_connect(mut attach: PlaceAttach, bump_generation: bool) {
+    if bump_generation {
+        attach.refresh()
+    }
+    attach.connect_attempt = 1u32
+    attach.phase = Phase.Attaching(CONNECTING_TITLE)
+}
+
+pub fn is_connecting_headline(title: str) -> bool {
+    title == CONNECTING_TITLE || title.starts_with("Connecting to ")
+}

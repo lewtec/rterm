@@ -1,0 +1,9 @@
+namespace rterm
+
+test "backend round trips through its names" {
+    for backend in Backend.all() {
+        assert Backend.parse(backend.as_str()) == .Some(backend)
+    }
+    assert Backend.parse("nope") == .None
+    assert Backend.all().len() == 3
+}

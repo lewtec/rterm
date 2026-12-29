@@ -1,0 +1,1422 @@
+/// Application state: places, attachment phases, routes, editor and catalog persistence.
+namespace rterm.store
+
+@derive(Eq, Show)
+pub struct PlaceEditorState {
+    pub origin_id: Option<std.Uuid>,
+    pub user: str,
+    pub host: str,
+    pub backend: rterm.Backend,
+    pub session: str,
+    pub label: str,
+    pub routes: Vec<rterm.route.Route>,
+    pub fingerprint: str,
+}
+
+pub struct AppStore {
+    pub places: Vec<rterm.place.Place>,
+    pub selected_id: Option<std.Uuid>,
+    pub attaches: std.Map<std.Uuid, rterm.attach.PlaceAttach>,
+    pub editor: Option<PlaceEditorState>,
+    pub debug_overlay: bool,
+    pub catalog_error: Option<str>,
+    priv progress: std.Map<std.Uuid, rterm.progress.ConnectProgress>,
+    pub catalog: rterm.catalog.CatalogIo,
+}
+
+pub fn AppStore.new(catalog: rterm.catalog.CatalogIo) -> AppStore needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let store = AppStore {
+        places: Vec.new(),
+        selected_id: .None,
+        attaches: std.Map.new<std.Uuid, rterm.attach.PlaceAttach>(),
+        editor: .None,
+        debug_overlay: false,
+        catalog_error: .None,
+        progress: std.Map.new<std.Uuid, rterm.progress.ConnectProgress>(),
+        catalog: catalog.clone(),
+    }
+    store.load_from_disk(true)
+    store.start_watching()
+    match store.selected_id {
+        .Some(id) => store.select(id),
+        .None => (),
+    }
+    store.consume_pending_place()
+    store
+}
+
+pub fn AppStore.system() -> AppStore needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let catalog = rterm.catalog.CatalogIo.system()
+    AppStore.new(catalog)
+}
+
+pub fn AppStore.selected_place(store: AppStore) -> Option<rterm.place.Place> {
+    match store.selected_id {
+        .Some(id) => {
+            for place in store.places {
+                if place.id == id {
+                    return .Some(place.clone())
+                }
+            }
+            .None
+        },
+        .None => .None,
+    }
+}
+
+pub fn AppStore.select(mut store: AppStore, id: std.Uuid) needs { std.sys.Fs, std.sys.Env } {
+    store.selected_id = .Some(id)
+    let attach = match store.attaches.lookup(id) {
+        .Some(value) => value,
+        .None => rterm.attach.PlaceAttach.new(),
+    }
+    let was_idle = rterm.attach.PlaceAttach.phase(attach) == rterm.attach.Phase.Idle
+    let mut_attach = attach
+    mut_attach.select()
+    store.attaches.insert(id, mut_attach)
+    if was_idle {
+        let progress = match store.progress.lookup(id) {
+            .Some(value) => value,
+            .None => rterm.progress.ConnectProgress.new(),
+        }
+        progress.begin(true)
+        store.progress.insert(id, progress)
+    }
+}
+
+pub fn AppStore.select_place_at(mut store: AppStore, index: u64) needs { std.sys.Fs, std.sys.Env } {
+    if index < store.places.len() {
+        let id = store.places[index].id
+        store.select(id)
+    }
+}
+
+pub fn AppStore.open_place_id(mut store: AppStore, id: std.Uuid) needs { std.sys.Fs, std.sys.Env } {
+    let exists = for place in store.places {
+        if place.id == id {
+            break true
+        }
+    } else {
+        false
+    }
+    if exists {
+        store.select(id)
+    }
+}
+
+pub fn AppStore.open_place_switch_key(mut store: AppStore, switch_key: str) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    match try std.Uuid.parse(switch_key) {
+        .Ok(id) => {
+            store.open_place_id(id)
+            return
+        },
+        .Err(_) => (),
+    }
+    let existing: Option<std.Uuid> = for place in store.places {
+        if place.matches_switch_key(switch_key) {
+            break .Some(place.id)
+        }
+    } else {
+        .None
+    }
+    match existing {
+        .Some(id) => {
+            store.select(id)
+            return
+        },
+        .None => (),
+    }
+    let parsed = match rterm.place.parse_switch_key(switch_key) {
+        .Some(value) => value,
+        .None => return,
+    }
+    let parsed_key = parsed.switch_key()
+    let existing2: Option<std.Uuid> = for place in store.places {
+        if place.matches_switch_key(parsed_key) {
+            break .Some(place.id)
+        }
+    } else {
+        .None
+    }
+    match existing2 {
+        .Some(id) => {
+            store.select(id)
+            return
+        },
+        .None => (),
+    }
+    let id = parsed.id
+    store.places.push(parsed)
+    store.attaches.insert(id, rterm.attach.PlaceAttach.new())
+    store.ensure_progress(id)
+    store.persist()
+    store.select(id)
+}
+
+pub fn AppStore.consume_pending_place(mut store: AppStore) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let pending_file = rterm.catalog.CatalogIo.pending_place_file(store.catalog)
+    match rterm.catalog.take_pending(pending_file) {
+        .Some(key) => store.open_place_switch_key(key),
+        .None => (),
+    }
+}
+
+pub fn AppStore.reconnect(mut store: AppStore, id: std.Uuid) needs { std.sys.Fs, std.sys.Env } {
+    let attach = store.attach_of(id)
+    attach.reconnect()
+    store.attaches.insert(id, attach)
+    let progress = store.progress_of(id)
+    progress.begin(false)
+    store.progress.insert(id, progress)
+    store.debug_overlay = false
+}
+
+pub fn AppStore.reconnect_selected(mut store: AppStore) needs { std.sys.Fs, std.sys.Env } {
+    match store.selected_id {
+        .Some(id) => store.reconnect(id),
+        .None => (),
+    }
+}
+
+/// Add this machine as a place. The backend is Herdr and a missing user
+/// falls back to the login name.
+pub fn AppStore.add_local_place(mut store: AppStore, user: str) -> std.Uuid needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let trimmed = std.text.trim(user).clone()
+    let resolved = if trimmed.is_empty() { rterm.paths.login_name() } else { trimmed }
+    let place = rterm.place.Place {
+        id: std.Uuid.v4() ?? std.Uuid.nil(),
+        user: resolved,
+        backend: rterm.Backend.Herdr,
+        session: .None,
+        label: .None,
+        routes: Vec.new(),
+        fingerprint: .None,
+    }
+    store.insert_place(place)
+}
+
+/// Add `route` as a way to reach the node whose SSH host key fingerprint is
+/// `fingerprint`.
+pub fn AppStore.add_endpoint(
+    mut store: AppStore,
+    user: str,
+    address: str,
+    fingerprint: str,
+    route: rterm.route.Route,
+) -> std.Uuid needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let trimmed_user = std.text.trim(user).clone()
+    let trimmed_address = std.text.trim(address).clone()
+    let trimmed_fp = std.text.trim(fingerprint).clone()
+    if !trimmed_fp.is_empty() {
+        let login = if trim_empty(trimmed_user) {
+            rterm.paths.login_name()
+        } else {
+            trimmed_user.clone()
+        }
+        let owner: Option<u64> = for index in 0u64..store.places.len() {
+            let place = store.places[index]
+            let fp_match = match place.fingerprint {
+                .Some(value) => value == trimmed_fp,
+                .None => false,
+            }
+            if fp_match && place.login_key() == login {
+                break .Some(index)
+            }
+        } else {
+            .None
+        }
+        let pending: Option<u64> = match owner {
+            .Some(index) => .Some(index),
+            .None => {
+                let result: Option<u64> = for index in 0u64..store.places.len() {
+                    let place = store.places[index]
+                    if !place.is_pinned()
+                        && (place.points_at(trimmed_address)
+                            || place.points_at(route.host))
+                    {
+                        break .Some(index)
+                    }
+                } else {
+                    .None
+                }
+                result
+            },
+        }
+        match pending {
+            .Some(index) => {
+                let target = store.places[index].id
+                store.places[index].fingerprint = .Some(trimmed_fp.clone())
+                let addresses: Vec<str> = Vec.new()
+                addresses.push(trimmed_address.clone())
+                addresses.push(route.host.clone())
+                store.absorb_unpinned(target, addresses.clone())
+                store.adopt_unpinned(trimmed_fp.clone(), target, addresses.clone())
+                store.remember_on_node(trimmed_fp.clone(), route.clone())
+                store.add_route_on_node(
+                    trimmed_fp.clone(),
+                    rterm.route.Route.direct(trimmed_address.clone()),
+                )
+                store.persist()
+                let chosen = store.add_tab_of(trimmed_fp.clone(), target)
+                store.select(chosen)
+                return chosen
+            },
+            .None => (),
+        }
+    }
+    let routes: Vec<rterm.route.Route> = Vec.new()
+    let first: Vec<rterm.route.Route> = Vec.new()
+    first.push(rterm.route.Route.direct(trimmed_address))
+    rterm.route.merge(mut routes, first)
+    if !trimmed_fp.is_empty() {
+        for place in store.places {
+            let same = match place.fingerprint {
+                .Some(value) => value == trimmed_fp,
+                .None => false,
+            }
+            if same {
+                rterm.route.merge(mut routes, place.routes.clone())
+            }
+        }
+    }
+    let last_vec: Vec<rterm.route.Route> = Vec.new()
+    last_vec.push(route.clone())
+    rterm.route.remember(mut routes, route)
+    let fp_option: Option<str> = if trimmed_fp.is_empty() { .None } else { .Some(trimmed_fp) }
+    let place = rterm.place.Place {
+        id: std.Uuid.v4() ?? std.Uuid.nil(),
+        user: trimmed_user,
+        backend: rterm.Backend.Herdr,
+        session: .None,
+        label: .None,
+        routes,
+        fingerprint: fp_option,
+    }
+    store.insert_place(place)
+}
+
+/// Open another access to the same node.
+pub fn AppStore.add_session(
+    mut store: AppStore,
+    source: std.Uuid,
+    backend: rterm.Backend,
+    session: str,
+) -> std.Uuid needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let trimmed = std.text.trim(session).clone()
+    let resolved: Option<str> = if backend == rterm.Backend.Herdr || trimmed.is_empty() {
+        .None
+    } else {
+        .Some(trimmed)
+    }
+    let origin: Option<rterm.place.Place> = for place in store.places {
+        if place.id == source {
+            break .Some(place.clone())
+        }
+    } else {
+        .None
+    }
+    let origin_place = match origin {
+        .Some(value) => value,
+        .None => return source,
+    }
+    let existing: Option<u64> = for index in 0u64..store.places.len() {
+        let place = store.places[index]
+        if place.id != source
+            && same_node(origin_place, place)
+            && place.backend == backend
+            && place.session == resolved
+        {
+            break .Some(index)
+        }
+    } else {
+        .None
+    }
+    match existing {
+        .Some(index) => {
+            let id = store.places[index].id
+            store.select(id)
+            return id
+        },
+        .None => (),
+    }
+    let place = rterm.place.Place {
+        id: std.Uuid.v4() ?? std.Uuid.nil(),
+        user: origin_place.user.clone(),
+        backend,
+        session: resolved,
+        label: .None,
+        routes: origin_place.routes.clone(),
+        fingerprint: origin_place.fingerprint.clone(),
+    }
+    let id = place.id
+    let at = store.places.len()
+    for index in 0u64..store.places.len() {
+        if store.places[index].id == source {
+            at = index + 1u64
+            break
+        }
+    }
+    match try { store.places.insert(at, move place)? } {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+    store.attaches.insert(id, rterm.attach.PlaceAttach.new())
+    store.ensure_progress(id)
+    store.persist()
+    store.select(id)
+    id
+}
+
+/// Every tab that opens the same node as `id`. The tab itself is included.
+pub fn AppStore.node_tabs(store: AppStore, id: std.Uuid) -> Vec<rterm.place.Place> needs {
+    std.sys.Env,
+} {
+    let out: Vec<rterm.place.Place> = Vec.new()
+    let origin: Option<rterm.place.Place> = for place in store.places {
+        if place.id == id {
+            break .Some(place.clone())
+        }
+    } else {
+        .None
+    }
+    let source = match origin {
+        .Some(value) => value,
+        .None => return out,
+    }
+    for place in store.places {
+        if same_node(source, place) {
+            out.push(place.clone())
+        }
+    }
+    out
+}
+
+fn AppStore.add_tab_of(store: AppStore, fingerprint: str, fallback: std.Uuid) -> std.Uuid needs {
+    std.sys.Env,
+} {
+    let login: Option<str> = for place in store.places {
+        if place.id == fallback {
+            break .Some(place.login_key())
+        }
+    } else {
+        .None
+    }
+    for place in store.places {
+        let fp_match = match place.fingerprint {
+            .Some(value) => value == fingerprint,
+            .None => false,
+        }
+        if fp_match && place.backend == rterm.Backend.Herdr && place.session == .None {
+            let login_match = match login {
+                .Some(value) => place.login_key() == value,
+                .None => true,
+            }
+            if login_match {
+                return place.id
+            }
+        }
+    }
+    fallback
+}
+
+fn AppStore.remember_on_node(mut store: AppStore, fingerprint: str, route: rterm.route.Route) needs {
+    std.sys.Env,
+} {
+    for index in 0u64..store.places.len() {
+        let matches = match store.places[index].fingerprint {
+            .Some(value) => value == fingerprint,
+            .None => false,
+        }
+        if matches {
+            let routes = store.places[index].routes.clone()
+            rterm.route.remember(mut routes, route)
+            store.places[index].routes = routes
+        }
+    }
+}
+
+fn AppStore.add_route_on_node(
+    mut store: AppStore,
+    fingerprint: str,
+    route: rterm.route.Route,
+) needs {
+    std.sys.Env,
+} {
+    for index in 0u64..store.places.len() {
+        let matches = match store.places[index].fingerprint {
+            .Some(value) => value == fingerprint,
+            .None => false,
+        }
+        if matches {
+            let routes = store.places[index].routes.clone()
+            let incoming: Vec<rterm.route.Route> = Vec.new()
+            incoming.push(route.clone())
+            rterm.route.merge(mut routes, incoming)
+            store.places[index].routes = routes
+        }
+    }
+}
+
+fn unpinned_at(store: AppStore, target: std.Uuid, addresses: Vec<str>) -> Vec<u64> needs {
+    std.sys.Env,
+} {
+    let out: Vec<u64> = Vec.new()
+    for index in 0u64..store.places.len() {
+        let place = store.places[index]
+        if place.id == target || place.is_pinned() {
+            continue
+        }
+        let reached = for address in addresses {
+            if place.points_at(address) {
+                break true
+            }
+        } else {
+            false
+        }
+        if reached {
+            out.push(index)
+        }
+    }
+    out
+}
+
+/// Fold unpinned places that are the same access as `target` into it.
+fn AppStore.absorb_unpinned(
+    mut store: AppStore,
+    target: std.Uuid,
+    addresses: Vec<str>,
+) -> bool needs { std.sys.Env } {
+    let target_index: Option<u64> = for index in 0u64..store.places.len() {
+        if store.places[index].id == target {
+            break .Some(index)
+        }
+    } else {
+        .None
+    }
+    let target_pos = match target_index {
+        .Some(value) => value,
+        .None => return false,
+    };
+    let key = store.places[target_pos]
+    let victims: Vec<std.Uuid> = Vec.new()
+    let victim_routes: Vec<Vec<rterm.route.Route>> = Vec.new()
+    for index in unpinned_at(store, target, addresses) {
+        let place = store.places[index]
+        let same_access = place.login_key() == key.login_key()
+            && place.backend == key.backend
+            && place.session == key.session
+        if same_access {
+            victims.push(place.id)
+            victim_routes.push(place.routes.clone())
+        }
+    }
+    if victims.len() == 0u64 {
+        return false
+    }
+    let merged = store.places[target_pos].routes.clone()
+    for routes in victim_routes {
+        rterm.route.merge(mut merged, routes)
+    }
+    store.places[target_pos].routes = merged
+    let kept: Vec<rterm.place.Place> = Vec.new()
+    for place in store.places {
+        if !victims.contains(place.id) {
+            kept.push(place.clone())
+        }
+    }
+    store.places = kept
+    true
+}
+
+/// Give the pin to the unpinned places that are another access to the same node.
+fn AppStore.adopt_unpinned(
+    mut store: AppStore,
+    fingerprint: str,
+    target: std.Uuid,
+    addresses: Vec<str>,
+) -> bool needs { std.sys.Env } {
+    let target_routes: Vec<rterm.route.Route> = for place in store.places {
+        if place.id == target {
+            break place.routes.clone()
+        }
+    } else {
+        Vec.new()
+    }
+    let victims: Vec<std.Uuid> = Vec.new()
+    for index in unpinned_at(store, target, addresses) {
+        victims.push(store.places[index].id)
+    }
+    for index in 0u64..store.places.len() {
+        if victims.contains(store.places[index].id) {
+            let routes = store.places[index].routes.clone()
+            rterm.route.merge(mut routes, target_routes)
+            store.places[index].routes = routes
+            store.places[index].fingerprint = .Some(fingerprint.clone())
+        }
+    }
+    victims.len() > 0u64
+}
+
+fn AppStore.insert_place(mut store: AppStore, move place: rterm.place.Place) -> std.Uuid needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let id = place.id
+    store.places.push(place)
+    store.attaches.insert(id, rterm.attach.PlaceAttach.new())
+    store.ensure_progress(id)
+    store.persist()
+    store.select(id)
+    id
+}
+
+pub fn AppStore.drop_all_connections(mut store: AppStore) needs { std.sys.Fs, std.sys.Env } {
+    store.debug_overlay = false
+    let ids: Vec<std.Uuid> = Vec.new()
+    for place in store.places {
+        ids.push(place.id)
+    }
+    for id in ids {
+        let attach = store.attach_of(id)
+        attach.sleep()
+        store.attaches.insert(id, attach)
+        let progress = store.progress_of(id)
+        progress.reset()
+        store.progress.insert(id, progress)
+    }
+}
+
+pub fn AppStore.begin_add(mut store: AppStore) {
+    store.editor = .Some(PlaceEditorState {
+        origin_id: .None,
+        user: "",
+        host: "",
+        backend: rterm.Backend.Herdr,
+        session: "",
+        label: "",
+        routes: Vec.new(),
+        fingerprint: "",
+    })
+}
+
+pub fn AppStore.begin_edit(mut store: AppStore, place: rterm.place.Place) {
+    let session: str = match place.session {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    let label: str = match place.label {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    let fingerprint: str = match place.fingerprint {
+        .Some(value) => value.clone(),
+        .None => "",
+    }
+    store.editor = .Some(PlaceEditorState {
+        origin_id: .Some(place.id),
+        user: place.user.clone(),
+        host: place.endpoint_host(),
+        backend: place.backend,
+        session,
+        label,
+        routes: place.routes.clone(),
+        fingerprint,
+    })
+}
+
+pub fn AppStore.save_editor(mut store: AppStore) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let draft = match store.editor.clone() {
+        .Some(value) => value,
+        .None => return,
+    }
+    draft.host = std.text.trim(draft.host).clone()
+    draft.user = std.text.trim(draft.user).clone()
+    if draft.backend == rterm.Backend.Herdr {
+        draft.session = ""
+    } else if std.text.trim(draft.session).is_empty() {
+        return
+    }
+    let session: Option<str> = if draft.backend == rterm.Backend.Herdr {
+        .None
+    } else {
+        .Some(std.text.trim(draft.session).clone())
+    }
+    let label = std.text.trim(draft.label).clone()
+    let routes: Vec<rterm.route.Route> = Vec.new()
+    if draft.origin_id != .None {
+        rterm.route.merge(mut routes, draft.routes.clone())
+    } else if !rterm.place.is_local_host(draft.host) {
+        let direct: Vec<rterm.route.Route> = Vec.new()
+        direct.push(rterm.route.Route.direct(draft.host))
+        rterm.route.merge(mut routes, direct)
+        rterm.route.merge(mut routes, draft.routes.clone())
+        let has_last = for route in routes {
+            if route.last {
+                break true
+            }
+        } else {
+            false
+        }
+        if !has_last && routes.len() > 0u64 {
+            routes[0u64].last = true
+        }
+    }
+    let local = routes.len() == 0u64
+    if local && draft.user.is_empty() {
+        draft.user = rterm.paths.login_name()
+    }
+    let fingerprint: Option<str> = if local {
+        .None
+    } else {
+        let value = std.text.trim(draft.fingerprint).clone()
+        if value.is_empty() { .None } else { .Some(value) }
+    }
+    let place_id = draft.origin_id ?? std.Uuid.v4() ?? std.Uuid.nil()
+    let place = rterm.place.Place {
+        id: place_id,
+        user: draft.user,
+        backend: draft.backend,
+        session,
+        label: if label.is_empty() { .None } else { .Some(label) },
+        routes,
+        fingerprint,
+    }
+    let should_reattach = false
+    let existing: Option<u64> = for index in 0u64..store.places.len() {
+        if store.places[index].id == place.id {
+            break .Some(index)
+        }
+    } else {
+        .None
+    }
+    match existing {
+        .Some(index) => {
+            let attach = store.attach_of(place.id)
+            let idle = rterm.attach.PlaceAttach.phase(attach) == rterm.attach.Phase.Idle
+            let changed = store.places[index] != place && !idle
+            store.places[index] = place.clone()
+            should_reattach = changed
+        },
+        .None => {
+            store.places.push(place.clone())
+            store.attaches.insert(place.id, rterm.attach.PlaceAttach.new())
+            store.ensure_progress(place.id)
+        },
+    }
+    match place.fingerprint {
+        .Some(pin) => if !pin.is_empty() {
+            for index in 0u64..store.places.len() {
+                if store.places[index].id == place.id {
+                    continue
+                }
+                let matches = match store.places[index].fingerprint {
+                    .Some(value) => value == pin,
+                    .None => false,
+                }
+                if matches {
+                    let routes = store.places[index].routes.clone()
+                    rterm.route.merge(mut routes, place.routes)
+                    store.places[index].routes = routes
+                }
+            }
+        },
+        .None => (),
+    }
+    store.editor = .None
+    store.persist()
+    if should_reattach {
+        store.reconnect(place.id)
+    } else {
+        store.select(place.id)
+    }
+}
+
+pub fn AppStore.move_place(mut store: AppStore, id: std.Uuid, onto: std.Uuid) needs {
+    std.sys.Fs,
+    std.sys.Env,
+} {
+    if id == onto {
+        return
+    }
+    let from: Option<u64> = for index in 0u64..store.places.len() {
+        if store.places[index].id == id {
+            break .Some(index)
+        }
+    } else {
+        .None
+    }
+    let to: Option<u64> = for index in 0u64..store.places.len() {
+        if store.places[index].id == onto {
+            break .Some(index)
+        }
+    } else {
+        .None
+    }
+    let from_index = match from {
+        .Some(value) => value,
+        .None => return,
+    }
+    let to_index = match to {
+        .Some(value) => value,
+        .None => return,
+    }
+    let to_offset = if to_index > from_index { to_index + 1u64 } else { to_index }
+    let place = match try { store.places.remove(from_index)? } {
+        .Ok(value) => value,
+        .Err(_) => return,
+    }
+    let dest = if to_offset > from_index { to_offset - 1u64 } else { to_offset }
+    if dest > store.places.len() {
+        dest = store.places.len()
+    }
+    match try { store.places.insert(dest, move place)? } {
+        .Ok(()) => (),
+        .Err(_) => (),
+    }
+    store.persist()
+}
+
+pub fn AppStore.delete(mut store: AppStore, id: std.Uuid) needs {
+    std.sys.Fs,
+    std.sys.Env,
+} {
+    let kept: Vec<rterm.place.Place> = Vec.new()
+    for place in store.places {
+        if place.id != id {
+            kept.push(place.clone())
+        }
+    }
+    store.places = kept
+    let _ = store.attaches.remove(id)
+    let _ = store.progress.remove(id)
+    if store.selected_id == .Some(id) {
+        if store.places.len() > 0u64 {
+            let next = store.places[0u64].id
+            store.select(next)
+        } else {
+            store.selected_id = .None
+        }
+    }
+    let editor_matches = match store.editor {
+        .Some(editor) => editor.origin_id == .Some(id),
+        .None => false,
+    }
+    if editor_matches {
+        store.editor = .None
+    }
+    store.persist()
+}
+
+pub fn AppStore.handle_exit(
+    mut store: AppStore,
+    id: std.Uuid,
+    code: Option<i32>,
+    generation: Option<u32>,
+) {
+    let attach = store.attach_of(id)
+    attach.handle_exit(code, generation)
+    let shows = rterm.attach.PlaceAttach.shows_pane(attach)
+    store.attaches.insert(id, attach)
+    if !shows {
+        let progress = store.progress_of(id)
+        progress.finish()
+        store.progress.insert(id, progress)
+    }
+}
+
+pub fn AppStore.connect_progress(store: AppStore, id: std.Uuid) -> Option<rterm.progress.ConnectProgress> {
+    store.progress.lookup(id)
+}
+
+pub fn AppStore.tab_state(store: AppStore, id: std.Uuid) -> rterm.attach.TabState {
+    match store.attaches.lookup(id) {
+        .Some(attach) => attach.tab_state(),
+        .None => rterm.attach.TabState.Idle,
+    }
+}
+
+pub fn AppStore.note_connect_timeout(
+    mut store: AppStore,
+    id: std.Uuid,
+    generation: Option<u32>,
+) needs { std.sys.Fs, std.sys.Env } {
+    let attach = store.attach_of(id)
+    match generation {
+        .Some(value) => if rterm.attach.PlaceAttach.generation(attach) != value { return },
+        .None => (),
+    }
+    if !attach.is_connecting() {
+        return
+    }
+    if rterm.attach.PlaceAttach.connect_attempt(attach) >= rterm.attach.MAX_CONNECT_ATTEMPTS {
+        attach.fail_connect_timeout()
+        store.attaches.insert(id, attach)
+        let progress = store.progress_of(id)
+        progress.finish()
+        store.progress.insert(id, progress)
+        return
+    }
+    let next = rterm.attach.PlaceAttach.connect_attempt(attach) + 1u32
+    store.reconnect(id)
+    let updated = store.attach_of(id)
+    updated.set_connect_attempt(next)
+    store.attaches.insert(id, updated)
+}
+
+pub fn AppStore.note_tty(mut store: AppStore, id: std.Uuid) {
+    let attach = store.attach_of(id)
+    attach.note_tty()
+    store.attaches.insert(id, attach)
+    let progress = store.progress_of(id)
+    progress.finish()
+    store.progress.insert(id, progress)
+}
+
+pub fn AppStore.learn_fingerprint(mut store: AppStore, id: std.Uuid, fingerprint: str) needs {
+    std.sys.Fs,
+    std.sys.Env,
+} {
+    let value = std.text.trim(fingerprint).clone()
+    if value.is_empty() {
+        return
+    }
+    let found: Option<u64> = for index in 0u64..store.places.len() {
+        if store.places[index].id == id {
+            break .Some(index)
+        }
+    } else {
+        .None
+    }
+    let index = match found {
+        .Some(value) => value,
+        .None => return,
+    }
+    if store.places[index].fingerprint != .None {
+        return
+    }
+    store.places[index].fingerprint = .Some(value)
+    let own = store.places[index].clone()
+    let victims: Vec<std.Uuid> = Vec.new()
+    for other in store.places {
+        if other.id == id {
+            continue
+        }
+        if same_node(own, other) && own.same_attachment(other) {
+            victims.push(other.id)
+        }
+    }
+    if victims.len() > 0u64 {
+        let merged = store.places[index].routes.clone()
+        for other in store.places {
+            if victims.contains(other.id) {
+                rterm.route.merge(mut merged, other.routes.clone())
+            }
+        }
+        store.places[index].routes = merged
+        let kept: Vec<rterm.place.Place> = Vec.new()
+        for place in store.places {
+            if !victims.contains(place.id) {
+                kept.push(place.clone())
+            }
+        }
+        store.places = kept
+        for victim in victims {
+            let _ = store.attaches.remove(victim)
+            let _ = store.progress.remove(victim)
+        }
+        match store.selected_id {
+            .Some(selected) => if victims.contains(selected) {
+                store.selected_id = .Some(id)
+            },
+            .None => (),
+        }
+    }
+    store.persist()
+}
+
+pub fn AppStore.remember_route(mut store: AppStore, id: std.Uuid, route: rterm.route.Route) needs {
+    std.sys.Fs,
+    std.sys.Env,
+} {
+    let fingerprint: Option<str> = for place in store.places {
+        if place.id == id && place.is_pinned() {
+            if place.fingerprint is .Some(fp) {
+                break .Some(fp.clone())
+            }
+        }
+    } else {
+        .None
+    }
+    let changed = false
+    match fingerprint {
+        .Some(fp) => {
+            for index in 0u64..store.places.len() {
+                let matches = match store.places[index].fingerprint {
+                    .Some(value) => value == fp,
+                    .None => false,
+                }
+                if matches {
+                    let before = store.places[index].routes.clone()
+                    let routes = store.places[index].routes.clone()
+                    rterm.route.remember(mut routes, route)
+                    if routes != before {
+                        changed = true
+                    }
+                    store.places[index].routes = routes
+                }
+            }
+        },
+        .None => {
+            let found: Option<u64> = for index in 0u64..store.places.len() {
+                if store.places[index].id == id {
+                    break .Some(index)
+                }
+            } else {
+                .None
+            }
+            match found {
+                .Some(index) => {
+                    let before = store.places[index].routes.clone()
+                    let routes = store.places[index].routes.clone()
+                    rterm.route.remember(mut routes, route)
+                    if routes != before {
+                        changed = true
+                    }
+                    store.places[index].routes = routes
+                },
+                .None => return,
+            }
+        },
+    }
+    if changed {
+        store.persist()
+    }
+}
+
+pub fn AppStore.fail_attach(
+    mut store: AppStore,
+    id: std.Uuid,
+    message: str,
+    generation: Option<u32>,
+) {
+    let attach = store.attach_of(id)
+    attach.fail(message, generation)
+    let shows = rterm.attach.PlaceAttach.shows_pane(attach)
+    store.attaches.insert(id, attach)
+    if !shows {
+        let progress = store.progress_of(id)
+        progress.finish()
+        store.progress.insert(id, progress)
+    }
+}
+
+pub fn AppStore.note_progress(mut store: AppStore, id: std.Uuid, headline: str) {
+    let attach = store.attach_of(id)
+    attach.note_progress(headline)
+    store.attaches.insert(id, attach)
+}
+
+pub fn AppStore.ingest_trace(mut store: AppStore, id: std.Uuid, raw: str) {
+    let progress = store.progress_of(id)
+    let effect = progress.ingest(raw)
+    store.progress.insert(id, progress)
+    match effect {
+        .Some(rterm.trace.Event.Progress(text)) => store.note_progress(id, text),
+        .Some(rterm.trace.Event.RevealTerminal) => (),
+        .None => (),
+    }
+}
+
+pub fn AppStore.reveal_catalog(mut store: AppStore) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+} {
+    match try rterm.catalog.CatalogIo.prepare(store.catalog) {
+        .Ok(()) => (),
+        .Err(err) => {
+            store.catalog_error = .Some(std.text.show(err))
+            return
+        },
+    }
+    let has_files = rterm.catalog.CatalogIo.file_exists(store.catalog)
+    if !has_files {
+        store.persist()
+    }
+    let opened = rterm.paths.open_directory(store.catalog.directory)
+    if !opened {
+        store.catalog_error = .Some("could not open catalog directory")
+    }
+}
+
+pub fn AppStore.reload_from_disk(mut store: AppStore) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    store.load_from_disk(false)
+}
+
+pub fn AppStore.poll_fs(mut store: AppStore) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    if rterm.catalog.CatalogIo.poll_changes(mut store.catalog) {
+        store.reload_from_disk()
+        store.consume_pending_place()
+    }
+}
+
+pub fn AppStore.places_directory(store: AppStore) -> str {
+    store.catalog.directory.clone()
+}
+
+pub fn AppStore.attach_generation(store: AppStore, id: std.Uuid) -> u32 {
+    match store.attaches.lookup(id) {
+        .Some(attach) => attach.generation(),
+        .None => 0u32,
+    }
+}
+
+fn AppStore.load_from_disk(mut store: AppStore, creating_if_missing: bool) needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    match try rterm.catalog.CatalogIo.prepare(store.catalog) {
+        .Ok(()) => (),
+        .Err(err) => {
+            store.catalog_error = .Some(std.text.show(err))
+            return
+        },
+    }
+    let has_files = rterm.catalog.CatalogIo.file_exists(store.catalog)
+    if !has_files {
+        if creating_if_missing {
+            store.apply_places(fixture_places(), true)
+            store.persist()
+        }
+        return
+    }
+    match try rterm.catalog.CatalogIo.load(store.catalog) {
+        .Ok(document) => {
+            let select_first = store.selected_id == .None
+            store.apply_places(document.places, select_first)
+            store.catalog_error = .None
+        },
+        .Err(err) => store.catalog_error = .Some(err.message),
+    }
+}
+
+fn AppStore.persist(mut store: AppStore) needs { std.sys.Fs, std.sys.Env } {
+    let document = rterm.codec.CatalogDocument {
+        version: rterm.codec.CURRENT_VERSION,
+        places: store.places.clone(),
+    }
+    match try rterm.catalog.CatalogIo.save(mut store.catalog, document) {
+        .Ok(()) => store.catalog_error = .None,
+        .Err(err) => store.catalog_error = .Some(err.message),
+    }
+}
+
+fn AppStore.apply_places(mut store: AppStore, incoming: Vec<rterm.place.Place>, select_first: bool) needs {
+    std.sys.Fs,
+    std.sys.Env,
+} {
+    let normalized = normalize_places(incoming)
+    let old_attaches = store.attaches.clone()
+    let old_progress = store.progress.clone()
+    let new_attaches = std.Map.new<std.Uuid, rterm.attach.PlaceAttach>()
+    let new_progress = std.Map.new<std.Uuid, rterm.progress.ConnectProgress>()
+    for place in normalized {
+        let attach = match old_attaches.lookup(place.id) {
+            .Some(value) => value,
+            .None => rterm.attach.PlaceAttach.new(),
+        }
+        new_attaches.insert(place.id, attach)
+        let progress = match old_progress.lookup(place.id) {
+            .Some(value) => value,
+            .None => rterm.progress.ConnectProgress.new(),
+        }
+        new_progress.insert(place.id, progress)
+    }
+    store.attaches = new_attaches
+    store.progress = new_progress
+    store.places = normalized
+    let selected_ok = match store.selected_id {
+        .Some(id) => {
+            let found = for place in store.places {
+                if place.id == id {
+                    break true
+                }
+            } else {
+                false
+            }
+            found
+        },
+        .None => false,
+    }
+    if select_first || !selected_ok {
+        if store.places.len() > 0u64 {
+            store.selected_id = .Some(store.places[0u64].id)
+        } else {
+            store.selected_id = .None
+        }
+    }
+}
+
+fn AppStore.start_watching(mut store: AppStore) needs { std.sys.Fs } {
+    match try rterm.catalog.CatalogIo.start_watching(mut store.catalog) {
+        .Ok(()) => (),
+        .Err(err) => store.catalog_error = .Some(err.message),
+    }
+}
+
+fn AppStore.ensure_progress(mut store: AppStore, id: std.Uuid) {
+    if !store.progress.contains(id) {
+        store.progress.insert(id, rterm.progress.ConnectProgress.new())
+    }
+}
+
+fn AppStore.attach_of(store: AppStore, id: std.Uuid) -> rterm.attach.PlaceAttach {
+    match store.attaches.lookup(id) {
+        .Some(value) => value,
+        .None => rterm.attach.PlaceAttach.new(),
+    }
+}
+
+fn AppStore.progress_of(store: AppStore, id: std.Uuid) -> rterm.progress.ConnectProgress {
+    match store.progress.lookup(id) {
+        .Some(value) => value,
+        .None => rterm.progress.ConnectProgress.new(),
+    }
+}
+
+fn trim_empty(value: str) -> bool {
+    std.text.trim(value).is_empty()
+}
+
+fn fixture_places() -> Vec<rterm.place.Place> needs { std.sys.Env, std.sys.Random } {
+    let places: Vec<rterm.place.Place> = Vec.new()
+    places.push(rterm.place.Place.new(
+        rterm.paths.login_name(),
+        "",
+        rterm.Backend.Herdr,
+        .None,
+    ))
+    places
+}
+
+/// Keep one place per node. A fingerprint is the identity; a place without one
+/// joins the pinned node that shares an endpoint. Remaining unpinned duplicates
+/// fold by switch key.
+pub fn normalize_places(places: Vec<rterm.place.Place>) -> Vec<rterm.place.Place> needs {
+    std.sys.Env,
+} {
+    let work: Vec<rterm.place.Place> = Vec.new()
+    for place in places {
+        let copy = place.clone()
+        if copy.backend == rterm.Backend.Herdr {
+            copy.session = .None
+        }
+        work.push(copy)
+    }
+    // An unpinned place that reaches a pinned node is a tab of that node.
+    let pin_list: Vec<(str, Vec<str>)> = Vec.new()
+    for place in work {
+        if place.is_pinned() {
+            if place.fingerprint is .Some(pin) {
+                pin_list.push((pin.clone(), place.endpoint_hosts()))
+            }
+        }
+    }
+    for index in 0u64..work.len() {
+        if work[index].is_pinned() {
+            continue
+        }
+        let hosts = work[index].endpoint_hosts()
+        if hosts.len() == 0u64 {
+            continue
+        }
+        let owner: Option<str> = for entry in pin_list {
+            let (pin, pin_hosts) = entry
+            let shared = for host in hosts {
+                if pin_hosts.contains(host) {
+                    break true
+                }
+            } else {
+                false
+            }
+            if shared {
+                break .Some(pin.clone())
+            }
+        } else {
+            .None
+        }
+        match owner {
+            .Some(pin) => work[index].fingerprint = .Some(pin),
+            .None => (),
+        }
+    }
+    // One tab per access: a duplicate needs the same node *and* the same backend
+    // and session.
+    let out: Vec<rterm.place.Place> = Vec.new()
+    for place in work {
+        let duplicate: Option<u64> = .None
+        for index in 0u64..out.len() {
+            if same_node(out[index], place) && out[index].same_attachment(place) {
+                duplicate = .Some(index)
+                break
+            }
+        }
+        match duplicate {
+            .Some(index) => {
+                let node = out[index].clone()
+                fold_place(mut node, place.clone())
+                out[index] = node
+            },
+            .None => out.push(place.clone()),
+        }
+    }
+    share_routes(mut out)
+    out
+}
+
+/// Routes belong to the node, so every tab of it keeps the same list. A user
+/// typed on any tab is the node's login too.
+fn share_routes(mut places: Vec<rterm.place.Place>) needs { std.sys.Env } {
+    let pins: Vec<str> = Vec.new()
+    for place in places {
+        if place.is_pinned() {
+            if place.fingerprint is .Some(pin) {
+                if !pins.contains(pin) {
+                    pins.push(pin.clone())
+                }
+            }
+        }
+    }
+    pins.sort()
+    let last_pin = "\u{0}"
+    for pin in pins {
+        if pin == last_pin {
+            continue
+        }
+        last_pin = pin.clone()
+        let members: Vec<u64> = Vec.new()
+        let routes: Vec<rterm.route.Route> = Vec.new()
+        for index in 0u64..places.len() {
+            let matches = match places[index].fingerprint {
+                .Some(value) => value == pin,
+                .None => false,
+            }
+            if matches {
+                members.push(index)
+                rterm.route.merge(mut routes, places[index].routes.clone())
+            }
+        }
+        for index in members {
+            let existing = places[index].routes.clone()
+            rterm.route.merge(mut existing, routes.clone())
+            places[index].routes = existing
+        }
+    }
+}
+
+pub fn same_node(left: rterm.place.Place, right: rterm.place.Place) -> bool needs {
+    std.sys.Env,
+} {
+    let left_pin: Option<str> = match left.fingerprint {
+        .Some(pin) => if pin.is_empty() { .None } else { .Some(pin.clone()) },
+        .None => .None,
+    }
+    let right_pin: Option<str> = match right.fingerprint {
+        .Some(pin) => if pin.is_empty() { .None } else { .Some(pin.clone()) },
+        .None => .None,
+    }
+    match (left_pin, right_pin) {
+        (.Some(lpin), .Some(rpin)) => {
+            lpin == rpin && left.login_key() == right.login_key()
+        },
+        _ => {
+            let left_hosts = left.endpoint_hosts()
+            let right_hosts = right.endpoint_hosts()
+            left.login_key() == right.login_key()
+                && left.is_local() == right.is_local()
+                && ((left_hosts.len() == 0u64 && right_hosts.len() == 0u64)
+                    || {
+                        let shared = for host in left_hosts {
+                            if right_hosts.contains(host) {
+                                break true
+                            }
+                        } else {
+                            false
+                        }
+                        shared
+                    })
+        },
+    }
+}
+
+/// Fold a copy of a node into it: the copy's routes are added, and a label,
+/// session, or user that only the copy carries is kept.
+fn fold_place(mut node: rterm.place.Place, copy: rterm.place.Place) {
+    adopt_details(mut node, copy)
+    let routes = node.routes.clone()
+    rterm.route.merge(mut routes, copy.routes.clone())
+    node.routes = routes
+}
+
+fn adopt_details(mut node: rterm.place.Place, copy: rterm.place.Place) {
+    let label_empty = match node.label {
+        .Some(label) => label.is_empty(),
+        .None => true,
+    }
+    if label_empty {
+        match copy.label {
+            .Some(label) => if !label.is_empty() {
+                node.label = .Some(label.clone())
+            },
+            .None => (),
+        }
+    }
+    if node.session == .None {
+        node.session = copy.session.clone()
+    }
+    if std.text.trim(node.user).is_empty() {
+        node.user = copy.user.clone()
+    }
+}

@@ -1,0 +1,120 @@
+namespace rterm.attach
+
+test "zero is clean detach" {
+    assert classify_exit(.Some(0i32)) == AttachExit.Clean
+}
+
+test "nil and nonzero are failures" {
+    assert classify_exit(.None) == AttachExit.Failed("process died")
+    assert classify_exit(.Some(255i32)) == AttachExit.Failed("exited (255)")
+}
+
+test "idle select goes attaching then tty goes live" {
+    let attach = PlaceAttach.new()
+    attach.select()
+    assert attach.phase() == Phase.Attaching(CONNECTING_TITLE)
+    assert attach.connect_headline() == .Some(CONNECTING_TITLE)
+    assert attach.shows_pane()
+    assert attach.is_connecting()
+    assert attach.generation() == 0u32
+    assert attach.connect_attempt() == 1u32
+    attach.note_tty()
+    assert attach.phase() == Phase.Live
+    assert attach.shows_pane()
+    attach.select()
+    assert attach.phase() == Phase.Live
+    assert attach.generation() == 0u32
+}
+
+test "reconnect from idle and failed increments generation" {
+    let attach = PlaceAttach.new()
+    attach.reconnect()
+    assert attach.phase() == Phase.Attaching(CONNECTING_TITLE)
+    assert attach.generation() == 1u32
+    attach.handle_exit(.Some(255i32), .None)
+    assert attach.phase() == Phase.Failed("exited (255)")
+    assert !attach.shows_pane()
+    attach.reconnect()
+    assert attach.phase() == Phase.Attaching(CONNECTING_TITLE)
+    assert attach.generation() == 2u32
+    assert attach.shows_pane()
+}
+
+test "progress updates attaching title and does not regress" {
+    let attach = PlaceAttach.new()
+    attach.select()
+    attach.note_progress("Authenticating to remote.example")
+    assert attach.phase() == Phase.Attaching("Authenticating to remote.example")
+    attach.note_progress("Authenticating to remote.example")
+    assert attach.phase() == Phase.Attaching("Authenticating to remote.example")
+    attach.note_progress("Connecting to remote.example")
+    attach.note_progress(CONNECTING_TITLE)
+    assert attach.phase() == Phase.Attaching("Connecting to remote.example")
+    attach.note_tty()
+    attach.note_progress("Waiting for remote")
+    assert attach.phase() == Phase.Live
+}
+
+test "clean exit goes idle and failed exit shows error" {
+    let attach = PlaceAttach.new()
+    attach.select()
+    attach.handle_exit(.Some(0i32), .None)
+    assert attach.phase() == Phase.Idle
+    attach.select()
+    attach.handle_exit(.None, .None)
+    assert attach.phase() == Phase.Failed("process died")
+    assert !attach.shows_pane()
+}
+
+test "sleep keeps generation" {
+    let attach = PlaceAttach.new()
+    attach.reconnect()
+    attach.sleep()
+    assert attach.phase() == Phase.Idle
+    assert attach.generation() == 1u32
+}
+
+test "connect timeout retries then gives up" {
+    let attach = PlaceAttach.new()
+    attach.select()
+    attach.note_connect_timeout()
+    assert attach.phase() == Phase.Attaching(CONNECTING_TITLE)
+    assert attach.connect_attempt() == 2u32
+    assert attach.generation() == 1u32
+    attach.note_progress("Connecting to remote.example")
+    attach.note_connect_timeout()
+    assert attach.connect_attempt() == 3u32
+    assert attach.generation() == 2u32
+    attach.note_connect_timeout()
+    assert attach.phase() == Phase.Failed(TIMED_OUT_MESSAGE)
+    assert !attach.shows_pane()
+    attach.handle_exit(.Some(255i32), .None)
+    assert attach.phase() == Phase.Failed(TIMED_OUT_MESSAGE)
+}
+
+test "stale exit does not clobber retry" {
+    let attach = PlaceAttach.new()
+    attach.select()
+    attach.note_connect_timeout()
+    assert attach.generation() == 1u32
+    attach.handle_exit(.Some(255i32), .Some(0u32))
+    assert attach.phase() == Phase.Attaching(CONNECTING_TITLE)
+    attach.handle_exit(.Some(255i32), .Some(1u32))
+    assert attach.phase() == Phase.Failed("exited (255)")
+}
+
+test "fail guards generation" {
+    let attach = PlaceAttach.new()
+    attach.select()
+    attach.fail("no route to riverwood", .Some(0u32))
+    assert attach.phase() == Phase.Failed("no route to riverwood")
+    attach.fail("stale", .Some(1u32))
+    assert attach.phase() == Phase.Failed("no route to riverwood")
+}
+
+test "connecting headlines" {
+    assert is_connecting_headline(CONNECTING_TITLE)
+    assert is_connecting_headline("Connecting to remote.example")
+    assert !is_connecting_headline("Connected")
+    assert !is_connecting_headline("Authenticating to remote.example")
+}

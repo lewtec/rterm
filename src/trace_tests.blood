@@ -1,0 +1,39 @@
+namespace rterm.trace
+
+test "sending command waits for remote" {
+    assert event("debug1: Sending command: exec \"$$SHELL\" -lc herdr")
+        == .Some(Event.Progress("Waiting for remote"))
+}
+
+test "entering interactive session is not ready" {
+    assert event("debug1: Entering interactive session.") == .None
+}
+
+test "password reveals terminal" {
+    assert event("debug1: Next authentication method: password") == .Some(Event.RevealTerminal)
+    assert event("debug1: Next authentication method: keyboard-interactive") == .Some(Event.RevealTerminal)
+}
+
+test "host key prompt reveals terminal" {
+    assert event("The authenticity of host 'remote.example (10.0.0.2)' can't be established.")
+        == .Some(Event.RevealTerminal)
+}
+
+test "progress headlines" {
+    assert event("debug1: Connecting to remote.example [10.0.0.2] port 22.")
+        == .Some(Event.Progress("Connecting to remote.example"))
+    assert event("debug1: Connection established.")
+        == .Some(Event.Progress("Connected"))
+    assert event("debug1: Authenticating to remote.example:22 as 'ada'")
+        == .Some(Event.Progress("Authenticating to remote.example:22"))
+    assert event("Authenticated to remote.example ([10.0.0.2]:22) using \"publickey\".")
+        == .Some(Event.Progress("Authenticated to remote.example"))
+    assert event("ssh: Could not resolve hostname nosuch: nodename nor servname provided, or not known")
+        == .Some(Event.Progress("Could not resolve hostname nosuch: nodename nor servname provided, or not known"))
+}
+
+test "crumb strips debug prefix" {
+    assert crumb("debug1: Offering public key: id_ed25519")
+        == .Some("Offering public key: id_ed25519")
+    assert crumb("   ") == .None
+}

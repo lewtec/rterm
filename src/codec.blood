@@ -1,0 +1,537 @@
+/// TOML-subset catalog codec for version 1, 2, and 3 place files.
+namespace rterm.codec
+
+/// Version 3 has no endpoint field: the first route is the endpoint, so the
+/// route list is the whole truth about where a place is.
+pub const CURRENT_VERSION: i64 = 3
+/// Files written before routes existed. They decode into a place with only the
+/// host route and no pin.
+pub const LEGACY_VERSION: i64 = 1
+/// Files that still carry a `host` next to the route list. The host becomes the
+/// first route on decode.
+pub const ROUTES_VERSION: i64 = 2
+
+@derive(Eq, Show)
+pub struct CatalogDocument {
+    pub version: i64,
+    pub places: Vec<rterm.place.Place>,
+}
+
+@derive(Eq, Show)
+pub enum CatalogError {
+    UnsupportedVersion(i64),
+    UnexpectedLine(u64, str),
+    MissingField(str, u64),
+    InvalidValue(str, u64),
+    SessionRequired(u64),
+}
+
+pub fn CatalogError.message(err: CatalogError) -> str {
+    match err {
+        .UnsupportedVersion(version) => "catalog version $version is not supported",
+        .UnexpectedLine(line, text) => "catalog line $line: unexpected $text",
+        .MissingField(field, line) => "catalog line $line: missing $field",
+        .InvalidValue(field, line) => "catalog line $line: invalid $field",
+        .SessionRequired(line) => "catalog line $line: tmux and screen require session",
+    }
+}
+
+struct PartialPlace {
+    id: Option<std.Uuid>,
+    user: Option<str>,
+    host: Option<str>,
+    backend: Option<rterm.Backend>,
+    session: Option<str>,
+    label: Option<str>,
+    fingerprint: Option<str>,
+    routes: Vec<rterm.route.Route>,
+}
+
+struct PartialRoute {
+    kind: Option<rterm.route.RouteKind>,
+    host: Option<str>,
+    port: Option<u16>,
+    last: Option<bool>,
+}
+
+pub fn decode(text: str) -> CatalogDocument needs { std.sys.Env } fails { CatalogError } {
+    let version: Option<i64> = .None
+    let places: Vec<rterm.place.Place> = Vec.new()
+    let current: PartialPlace = PartialPlace.new()
+    let has_current: bool = false
+    let current_start: u64 = 0u64
+    let route: PartialRoute = PartialRoute.new()
+    let has_route: bool = false
+
+    let lines = split_lines(text)
+    for offset in 0u64..lines.len() {
+        let line_number = offset + 1u64
+        let line: str = trim_spaces(lines[offset])
+        if line.is_empty() || line.starts_with("#") {
+            continue
+        }
+        if line == "[[place]]" {
+            if has_route {
+                if !has_current {
+                    fail CatalogError.UnexpectedLine(line_number, "[[place.route]]")
+                }
+                current.routes.push(finish_route(route, line_number)?)
+                route = PartialRoute.new()
+                has_route = false
+            }
+            if has_current {
+                places.push(finish_place(current, current_start)?)
+            }
+            current = PartialPlace.new()
+            has_current = true
+            current_start = line_number
+            continue
+        }
+        if line == "[[place.route]]" {
+            if has_route {
+                if !has_current {
+                    fail CatalogError.UnexpectedLine(line_number, "[[place.route]]")
+                }
+                current.routes.push(finish_route(route, line_number)?)
+                route = PartialRoute.new()
+                has_route = false
+            }
+            if !has_current {
+                fail CatalogError.UnexpectedLine(line_number, line.clone())
+            }
+            route = PartialRoute.new()
+            has_route = true
+            continue
+        }
+        let eq: u64 = match try std.text.find(line, "=") {
+            .Ok(value) => value,
+            .Err(_) => fail CatalogError.UnexpectedLine(line_number, line.clone()),
+        }
+        let key: str = trim_spaces(line[0u64..eq]).clone()
+        let raw_value: str = trim_spaces(line[eq + 1u64..line.len()]).clone()
+        if !has_current {
+            if key == "version" {
+                let parsed: i64 = match parse_i64_opt(raw_value) {
+                    .Some(value) => value,
+                    .None => fail CatalogError.InvalidValue("version", line_number),
+                }
+                version = .Some(parsed)
+                continue
+            }
+            fail CatalogError.UnexpectedLine(line_number, line.clone())
+        }
+        let value = decode_scalar(raw_value, line_number)?
+        if has_route {
+            if key == "kind" {
+                match rterm.route.RouteKind.parse(value) {
+                    .Some(kind) => route.kind = .Some(kind),
+                    .None => fail CatalogError.InvalidValue("route kind", line_number),
+                }
+            } else if key == "host" {
+                route.host = .Some(value.clone())
+            } else if key == "port" {
+                let port: u16 = match parse_u16(value) {
+                    .Some(parsed) => parsed,
+                    .None => fail CatalogError.InvalidValue("route port", line_number),
+                }
+                route.port = .Some(port)
+            } else if key == "last" {
+                if value == "true" {
+                    route.last = .Some(true)
+                } else if value == "false" {
+                    route.last = .Some(false)
+                } else {
+                    fail CatalogError.InvalidValue("route last", line_number)
+                }
+            } else {
+                fail CatalogError.UnexpectedLine(line_number, line.clone())
+            }
+            continue
+        }
+        if key == "id" {
+            let id = match try std.Uuid.parse(value) {
+                .Ok(parsed) => parsed,
+                .Err(_) => fail CatalogError.InvalidValue("id", line_number),
+            }
+            current.id = .Some(id)
+        } else if key == "user" {
+            current.user = .Some(value.clone())
+        } else if key == "host" {
+            current.host = .Some(value.clone())
+        } else if key == "backend" {
+            match rterm.Backend.parse(value) {
+                .Some(backend) => current.backend = .Some(backend),
+                .None => fail CatalogError.InvalidValue("backend", line_number),
+            }
+        } else if key == "session" {
+            current.session = .Some(value.clone())
+        } else if key == "label" {
+            current.label = .Some(value.clone())
+        } else if key == "fingerprint" {
+            current.fingerprint = .Some(value.clone())
+        } else {
+            fail CatalogError.UnexpectedLine(line_number, line.clone())
+        }
+    }
+    if has_route {
+        if !has_current {
+            fail CatalogError.UnexpectedLine(current_start, "[[place.route]]")
+        }
+        current.routes.push(finish_route(route, current_start)?)
+    }
+    if has_current {
+        places.push(finish_place(current, current_start)?)
+    }
+    let resolved: i64 = version ?? 0i64
+    if resolved < LEGACY_VERSION || resolved > CURRENT_VERSION {
+        fail CatalogError.UnsupportedVersion(resolved)
+    }
+    CatalogDocument {
+        version: resolved,
+        places,
+    }
+}
+
+pub fn encode(document: CatalogDocument) -> str {
+    let lines: Vec<str> = Vec.new()
+    lines.push("version = ${CURRENT_VERSION}")
+    lines.push("")
+    for place in document.places {
+        lines.push("[[place]]")
+        lines.push("id = ${quote(rterm.uuid_upper(place.id))}")
+        if !place.user.is_empty() {
+            lines.push("user = ${quote(place.user)}")
+        }
+        lines.push("backend = ${quote(rterm.Backend.as_str(place.backend))}")
+        if place.backend != rterm.Backend.Herdr {
+            match place.session {
+                .Some(session) => if !session.is_empty() {
+                    lines.push("session = ${quote(session)}")
+                },
+                .None => (),
+            }
+        }
+        match place.label {
+            .Some(label) => if !label.is_empty() {
+                lines.push("label = ${quote(label)}")
+            },
+            .None => (),
+        }
+        match place.fingerprint {
+            .Some(fingerprint) => if !fingerprint.is_empty() {
+                lines.push("fingerprint = ${quote(fingerprint)}")
+            },
+            .None => (),
+        }
+        lines.push("")
+        for route in place.routes {
+            lines.push("[[place.route]]")
+            lines.push("kind = ${quote(rterm.route.RouteKind.as_str(route.kind))}")
+            lines.push("host = ${quote(route.host)}")
+            match route.port {
+                .Some(port) => lines.push("port = $port"),
+                .None => (),
+            }
+            if route.last {
+                lines.push("last = true")
+            }
+            lines.push("")
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+pub fn decode_place_file(text: str) -> rterm.place.Place needs {
+    std.sys.Env,
+    std.sys.Random,
+} fails { CatalogError } {
+    let trimmed = std.text.trim(text).clone()
+    if trimmed.contains("[[place]]") || trimmed.contains("version") {
+        let source: str = if trimmed.contains("version") {
+            trimmed.clone()
+        } else {
+            let built: str = "version = ${CURRENT_VERSION}\n\n"
+            built.push(trimmed)
+            built
+        }
+        let document = decode(source)?
+        if document.places.len() == 0u64 {
+            fail CatalogError.MissingField("place", 1u64)
+        }
+        return document.places[0u64].clone()
+    }
+    match rterm.place.parse_switch_key(trimmed) {
+        .Some(place) => place,
+        .None => fail CatalogError.InvalidValue("place", 1u64),
+    }
+}
+
+pub fn encode_place_file(place: rterm.place.Place) -> str {
+    let places: Vec<rterm.place.Place> = Vec.new()
+    places.push(place.clone())
+    encode(CatalogDocument {
+        version: CURRENT_VERSION,
+        places,
+    })
+}
+
+fn decode_scalar(raw: str, line: u64) -> str fails { CatalogError } {
+    if !raw.starts_with("\"") {
+        return raw.clone()
+    }
+    if !raw.ends_with("\"") || raw.len() < 2u64 {
+        fail CatalogError.InvalidValue("string", line)
+    }
+    let inner = raw[1u64..raw.len() - 1u64]
+    let out: str = ""
+    let escape: bool = false
+    for ch in inner.chars() {
+        if escape {
+            if ch == 110u32 {
+                out.push("\n")
+            } else if ch == 116u32 {
+                out.push("\t")
+            } else if ch == 92u32 {
+                out.push("\\")
+            } else if ch == 34u32 {
+                out.push("\"")
+            } else {
+                fail CatalogError.InvalidValue("string", line)
+            }
+            escape = false
+        } else if ch == 92u32 {
+            escape = true
+        } else {
+            out.push_char(ch)
+        }
+    }
+    if escape {
+        fail CatalogError.InvalidValue("string", line)
+    }
+    out
+}
+
+fn quote(value: str) -> str {
+    let escaped: str = "\""
+    for ch in value.chars() {
+        if ch == 92u32 {
+            escaped.push("\\\\")
+        } else if ch == 34u32 {
+            escaped.push("\\\"")
+        } else if ch == 10u32 {
+            escaped.push("\\n")
+        } else if ch == 9u32 {
+            escaped.push("\\t")
+        } else {
+            escaped.push_char(ch)
+        }
+    }
+    escaped.push("\"")
+    escaped
+}
+
+fn finish_route(route: PartialRoute, line: u64) -> rterm.route.Route fails { CatalogError } {
+    let kind: rterm.route.RouteKind = match route.kind {
+        .Some(value) => value,
+        .None => fail CatalogError.MissingField("route kind", line),
+    }
+    let host: str = match route.host {
+        .Some(value) => std.text.trim(value).clone(),
+        .None => "",
+    }
+    if host.is_empty() {
+        fail CatalogError.MissingField("route host", line)
+    }
+    let last: bool = route.last ?? false
+    rterm.route.Route {
+        kind,
+        host,
+        port: route.port,
+        last,
+    }
+}
+
+fn finish_place(place: PartialPlace, line: u64) -> rterm.place.Place needs {
+    std.sys.Env,
+} fails { CatalogError } {
+    let id: std.Uuid = match place.id {
+        .Some(value) => value,
+        .None => fail CatalogError.MissingField("id", line),
+    }
+    let backend: rterm.Backend = match place.backend {
+        .Some(value) => value,
+        .None => fail CatalogError.MissingField("backend", line),
+    }
+    let host: Option<str> = match place.host {
+        .Some(value) => .Some(std.text.trim(value).clone()),
+        .None => .None,
+    }
+    let user: str = match place.user {
+        .Some(value) => std.text.trim(value).clone(),
+        .None => "",
+    }
+    let old_routes: Vec<rterm.route.Route> = place.routes.clone()
+    let routes: Vec<rterm.route.Route> = Vec.new()
+    match host {
+        .Some(host_value) => {
+            if rterm.place.is_local_host(host_value) {
+                // local place: no routes
+            } else {
+                let wanted = std.text.ascii_lower_str(std.text.trim(host_value))
+                let found: Option<u64> = for index in 0u64..old_routes.len() {
+                    let route = old_routes[index]
+                    if route.kind == rterm.route.RouteKind.Direct
+                        && std.text.ascii_lower_str(std.text.trim(route.host)) == wanted
+                    {
+                        break .Some(index)
+                    }
+                } else {
+                    .None
+                }
+                match found {
+                    .Some(index) => {
+                        routes.push(old_routes[index].clone())
+                        for index2 in 0u64..old_routes.len() {
+                            if index2 != index {
+                                routes.push(old_routes[index2].clone())
+                            }
+                        }
+                    },
+                    .None => {
+                        routes.push(rterm.route.Route.direct(host_value))
+                        for old in move old_routes {
+                            routes.push(old)
+                        }
+                    },
+                }
+            }
+        },
+        .None => {
+            for old in move old_routes {
+                routes.push(old)
+            }
+        },
+    }
+    let session: Option<str> = match place.session {
+        .Some(value) => .Some(std.text.trim(value).clone()),
+        .None => .None,
+    }
+    if backend != rterm.Backend.Herdr {
+        let empty = match session {
+            .Some(value) => value.is_empty(),
+            .None => true,
+        }
+        if empty {
+            fail CatalogError.SessionRequired(line)
+        }
+    }
+    let label: Option<str> = match place.label {
+        .Some(value) => {
+            let trimmed = std.text.trim(value).clone()
+            if trimmed.is_empty() { .None } else { .Some(trimmed) }
+        },
+        .None => .None,
+    }
+    let fingerprint: Option<str> = match place.fingerprint {
+        .Some(value) => {
+            let trimmed = std.text.trim(value).clone()
+            if trimmed.is_empty() { .None } else { .Some(trimmed) }
+        },
+        .None => .None,
+    }
+    let local = routes.len() == 0u64
+    let resolved_session: Option<str> = if backend == rterm.Backend.Herdr {
+        .None
+    } else {
+        session
+    }
+    let resolved_fingerprint: Option<str> = if local { .None } else { fingerprint }
+    let resolved_routes: Vec<rterm.route.Route> = if local { Vec.new() } else { routes }
+    rterm.place.Place {
+        id,
+        user,
+        backend,
+        session: resolved_session,
+        label,
+        routes: resolved_routes,
+        fingerprint: resolved_fingerprint,
+    }
+}
+
+/// Split on `\n`, `\r\n`, or `\r` and keep empty lines, matching Swift's
+/// newline split (CRLF is one break).
+fn split_lines(text: str) -> Vec<str> {
+    let lines: Vec<str> = Vec.new()
+    let start: u64 = 0u64
+    let index: u64 = 0u64
+    while index < text.len() {
+        let byte = std.text.byte(text, index)
+        if byte == 10u8 || byte == 13u8 {
+            lines.push(text[start..index].clone())
+            if byte == 13u8 && index + 1u64 < text.len() && std.text.byte(text, index + 1u64) == 10u8 {
+                index = index + 2u64
+            } else {
+                index = index + 1u64
+            }
+            start = index
+        } else {
+            index = index + 1u64
+        }
+    }
+    lines.push(text[start..text.len()].clone())
+    lines
+}
+
+fn trim_spaces(value: str) -> str {
+    let start: u64 = 0u64
+    let end: u64 = value.len
+    while start < end {
+        let b = value.byte(start)
+        if b == 32u8 || b == 9u8 {
+            start = start + 1u64
+        } else {
+            break
+        }
+    }
+    while end > start {
+        let b = value.byte(end - 1u64)
+        if b == 32u8 || b == 9u8 {
+            end = end - 1u64
+        } else {
+            break
+        }
+    }
+    let out = std.text.with_capacity(end - start)
+    out.push(value[start..end])
+    out
+}
+
+fn parse_i64_opt(value: str) -> Option<i64> {
+    try { .Some(std.text.parse_i64(value)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+fn parse_u16(value: str) -> Option<u16> {
+    try { .Some(std.num.parse_u16(value)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+fn PartialPlace.new() -> PartialPlace {
+    PartialPlace {
+        id: .None,
+        user: .None,
+        host: .None,
+        backend: .None,
+        session: .None,
+        label: .None,
+        fingerprint: .None,
+        routes: Vec.new(),
+    }
+}
+
+fn PartialRoute.new() -> PartialRoute {
+    PartialRoute {
+        kind: .None,
+        host: .None,
+        port: .None,
+        last: .None,
+    }
+}

@@ -1,0 +1,30 @@
+/// The multiplexer a place attaches to.
+namespace rterm
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Backend {
+    Herdr,
+    Tmux,
+    Screen,
+}
+
+pub fn Backend.all() -> Vec<Backend> {
+    [Backend.Herdr, Backend.Tmux, Backend.Screen]
+}
+
+pub fn Backend.as_str(backend: Backend) -> str {
+    match backend {
+        Backend.Herdr => "herdr",
+        Backend.Tmux => "tmux",
+        Backend.Screen => "screen",
+    }
+}
+
+pub fn Backend.parse(value: str) -> Option<Backend> {
+    match value {
+        "herdr" => .Some(Backend.Herdr),
+        "tmux" => .Some(Backend.Tmux),
+        "screen" => .Some(Backend.Screen),
+        _ => .None,
+    }
+}

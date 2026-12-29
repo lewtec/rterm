@@ -1,0 +1,36 @@
+/// Bounded process execution shared by probes and discovery commands.
+namespace rterm.proc
+
+pub fn exit_success(status: std.sys.Exit) -> bool {
+    match status {
+        std.sys.Exit.Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+pub fn exit_code(status: std.sys.Exit) -> Option<i64> {
+    match status {
+        std.sys.Exit.Code { code } => .Some(code.to_i64()),
+        _ => .None,
+    }
+}
+
+/// Runs a program with arguments and a wall timeout. Returns None when the program cannot
+/// start, times out, or exits with a non-zero status? Callers inspect status themselves, so
+/// only spawn failures and timeouts return None.
+pub fn run_bounded(
+    program: str,
+    arguments: Vec<str>,
+    timeout_ns: u64,
+) -> Option<std.sys.Output> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for argument in arguments {
+        std.sys.arg(mut cmd, argument)
+    }
+    std.sys.timeout(mut cmd, timeout_ns)
+    let result: Result<std.sys.Output, std.sys.IoError> = try std.sys.Process.run_status(cmd)
+    match result {
+        .Ok(output) => if output.timed_out { .None } else { .Some(output) },
+        .Err(_) => .None,
+    }
+}
