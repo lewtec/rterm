@@ -86,6 +86,11 @@ pub struct RtermUi {
     pub new_session_name: str,
     pub new_route_host: str,
     pub new_route_kind: rterm.route.RouteKind,
+    pub pending_width: f32,
+    pub pending_height: f32,
+    pub pending_resize: bool,
+    pub last_view_w: f32,
+    pub last_view_h: f32,
 }
 
 pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
@@ -100,6 +105,11 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         new_session_name: "",
         new_route_host: "",
         new_route_kind: rterm.route.RouteKind.Direct,
+        pending_width: 0.0f32,
+        pending_height: 0.0f32,
+        pending_resize: false,
+        last_view_w: 0.0f32,
+        last_view_h: 0.0f32,
     }
     ui
 }
@@ -238,6 +248,9 @@ fn attach_place(
         log_seen: 0u64,
         saw_output: false,
     })
+    state.last_view_w = 0.0f32
+    state.last_view_h = 0.0f32
+    state.pending_resize = false
     state.notice = .None
 }
 
@@ -294,6 +307,19 @@ fn poll_live(mut state: RtermUi) needs {
         .None => return,
     }
     let now_ns = std.sys.Clock.now()
+    if state.pending_resize {
+        state.pending_resize = false
+        let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        entry.pane.handle_input(
+            ui.terminal.PaneInput.Resize {
+                width_pt: state.pending_width,
+                height_pt: state.pending_height,
+            },
+            now_ns,
+            mut resize_actions,
+        )
+        send_actions(mut entry.session, move resize_actions)
+    }
     let rx = std.bytes.Bytes.with_capacity(65536u64)
     let limits = ui.terminal.KittyTransferLimits.none()
     let mut_exit: Option<pty.ExitStatus> = .None
@@ -873,6 +899,10 @@ fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
     })
 }
 
+fn banner_visible(state: RtermUi) -> bool {
+    state.notice is .Some(_) || state.store.catalog_error is .Some(_)
+}
+
 fn draw_banner(state: RtermUi, mut v: ui.View<Msg>) {
     let text = match state.notice {
         .Some(value) => value.clone()
@@ -893,8 +923,8 @@ fn draw_banner(state: RtermUi, mut v: ui.View<Msg>) {
         font: ui.Font.sized(12.0, ui.FACE_REGULAR)
         color: .Some(c_amber())
     })
-    v.col("banner_wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 6.0) }, |mut v| {
-        v.row("banner", ui.Box { style: banner_st, w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+    v.col("banner_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, pad: ui.Insets.xy(10.0, 6.0) }, |mut v| {
+        v.row("banner", ui.Box { style: banner_st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }, |mut v| {
             v.text_box("banner_text", text, .Fill, .Hug, text_st)
             ui.kit.button(mut v, "banner_reveal", "Reveal", ghost, .Dark, Msg.RevealCatalog)
             ui.kit.button(mut v, "banner_reload", "Reload", ghost, .Dark, Msg.ReloadCatalog)
@@ -958,7 +988,10 @@ fn draw_progress_card(state: RtermUi, id: std.Uuid, mut v: ui.View<Msg>) {
     })
 }
 
-fn draw_pane_area(state: RtermUi, mut v: ui.View<Msg>) {
+fn draw_pane_area(mut state: RtermUi, mut v: ui.View<Msg>) {
+    let view_w = v.width()
+    let view_h = v.height()
+    let pane_h = view_h - 44.0 - if banner_visible(state) { 38.0 } else { 0.0 }
     let pane_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0B0C0Fu32, 1.0)) })
     v.col("pane_area", ui.Box { w: .Fill, h: .Fill, style: pane_st }, |mut v| {
         let place = match state.store.selected_place() {
@@ -988,6 +1021,13 @@ fn draw_pane_area(state: RtermUi, mut v: ui.View<Msg>) {
             .None => false
         }
         if live_matches {
+            if (view_w - state.last_view_w).abs() > 0.5f32 || (pane_h - state.last_view_h).abs() > 0.5f32 {
+                state.last_view_w = view_w
+                state.last_view_h = pane_h
+                state.pending_width = view_w
+                state.pending_height = pane_h
+                state.pending_resize = true
+            }
             v.stack("pane_stack", ui.Box.fill(), |mut v| {
                 if state.live is .Some(entry) {
                     v.col("pane_host", ui.Box.fill(), |mut v| {
@@ -1053,7 +1093,7 @@ fn draw_pane_area(state: RtermUi, mut v: ui.View<Msg>) {
     })
 }
 
-fn draw_main(state: RtermUi, mut v: ui.View<Msg>) {
+fn draw_main(mut state: RtermUi, mut v: ui.View<Msg>) {
     for index in 0u64..9u64 {
         let ch: u32 = (49u64 + index).to_u32()
         v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.Select(index))
@@ -1065,7 +1105,7 @@ fn draw_main(state: RtermUi, mut v: ui.View<Msg>) {
     v.col("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         draw_header(state, mut v)
         draw_banner(state, mut v)
-        draw_pane_area(state, mut v)
+        draw_pane_area(mut state, mut v)
     })
 }
 
@@ -1416,7 +1456,7 @@ fn draw_more(state: RtermUi, mut v: ui.View<Msg>) {
     })
 }
 
-pub fn draw_ui(state: RtermUi, mut v: ui.View<Msg>) {
+pub fn draw_ui(mut state: RtermUi, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { bg: .Some(c_bg()) })
     v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
         if state.store.editor is .Some(_) {
@@ -1428,7 +1468,7 @@ pub fn draw_ui(state: RtermUi, mut v: ui.View<Msg>) {
         } else if state.show_more {
             draw_more(state, mut v)
         } else {
-            draw_main(state, mut v)
+            draw_main(mut state, mut v)
         }
     })
 }
@@ -1472,7 +1512,7 @@ pub fn start_ui(move store: rterm.store.AppStore) -> u64 needs {
 
 pub fn draw_handle(h: u64, mut v: ui.View<Msg>) {
     let state = std.hot.box_take<RtermUi>(h)
-    draw_ui(state, mut v)
+    draw_ui(mut state, mut v)
     std.hot.box_put<RtermUi>(h, move state)
 }
 
