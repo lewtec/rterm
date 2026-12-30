@@ -32,7 +32,8 @@ my $marker_v12 = "// rterm mac-host patch v12";
 my $marker_v13 = "// rterm mac-host patch v13";
 my $marker_v14 = "// rterm mac-host patch v14";
 my $marker_v15 = "// rterm mac-host patch v15";
-if (index($src, $marker_v15) >= 0) {
+my $marker_v16 = "// rterm mac-host patch v16";
+if (index($src, $marker_v16) >= 0) {
     exit 0;
 }
 
@@ -45,7 +46,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -359,7 +360,7 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
@@ -398,7 +399,7 @@ NEW
 
 # v3: do not hand already-translated key events to AppKit, which beeps for
 # unhandled Return/Enter keyDowns in the key window.
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v3 marker');
 // rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
@@ -420,7 +421,7 @@ NEW
 
 }
 
-if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 # v4: emit EV_QUIT when the user closes the last window so the process exits.
 replace_once(<<'OLD', <<'NEW', 'v4 marker');
@@ -461,7 +462,7 @@ NEW
 
 }
 
-if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 # v5: render uploaded RGBA images (real app icon) through CoreGraphics.
 replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
@@ -670,7 +671,7 @@ NEWV5
 
 }
 
-if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 # v6: two-layer rendering (base then overlay), draw bands, and frosted backdrop blur.
 replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
@@ -965,7 +966,7 @@ NEWV6
 
 }
 
-if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 # v7: keep multiple uploaded images (app icon + UI icon pack) simultaneously.
 replace_once(<<'OLDV7', <<'NEWV7', 'v7 marker');
@@ -1183,7 +1184,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 # v8: honor WindowHost.font on the monospace slot via CTFontCreateWithName.
 replace_once(<<'OLDV8', <<'NEWV8', 'v8 marker');
@@ -1428,7 +1429,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 # v9: real NSPasteboard clipboard read/write through AppKit selectors.
 replace_once(<<'OLDV9', <<'NEWV9', 'v9 marker');
@@ -1515,7 +1516,7 @@ NEWV9
 
 # v10: frameless full-size content window with hidden native traffic lights and
 # custom header controls (minimize/zoom/move) driven by rterm's WindowChrome service.
-if (index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLDV10', <<'NEWV10', 'v10 marker');
 // rterm mac-host patch v9: resize, chords, icon pack images, layers, blur, custom mono font and clipboard.
@@ -1634,7 +1635,7 @@ NEWV10
 
 # v11: explicit zoom toggle using the window frame and NSScreen.visibleFrame
 # (NSWindow zoom: is a no-op for the full-size-content frameless window).
-if (index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLDV11', <<'NEWV11', 'v11 marker');
 // rterm mac-host patch v10: resize, chords, icon pack images, layers, blur, custom mono font, clipboard and frameless chrome.
@@ -1772,7 +1773,7 @@ NEWV11
 }
 
 # v12: screen-global pointer window dragging (avoids local-coordinate feedback shake).
-if (index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLDV12', <<'NEWV12', 'v12 marker');
 // rterm mac-host patch v11: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome and explicit zoom.
@@ -1872,7 +1873,7 @@ NEWV12
 
 # v13: stretch the presented frame with the NSImageView bounds during live resize
 # so transitional frames never show a white margin/border around the content.
-if (index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0) {
+if (index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLDV13', <<'NEWV13', 'v13 marker');
 // rterm mac-host patch v12: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom and stable window dragging.
@@ -1955,7 +1956,7 @@ NEWV13
 # v14: custom non-blocking edge resize on macOS so the app keeps rendering during
 # drags; top bar reflows normally while only the terminal preview stretches, and
 # the stale NSImageView image is never stretched over the whole window.
-if (index($src, $marker_v14) < 0) {
+if (index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLDV14', <<'NEWV14', 'v14 marker');
 // rterm mac-host patch v13: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging and fill-scaling image view.
@@ -2173,7 +2174,7 @@ NEWV14
 # v15: do not let AppKit scale the previous rendered frame (header included) to
 # the new view bounds, and disable the native resizable style so edge drags stay
 # on our non-blocking custom resize path where every size change renders the app.
-if (index($src, $marker_v15) < 0) {
+if (index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0) {
 
 replace_once(<<'OLDV15', <<'NEWV15', 'v15 marker');
 // rterm mac-host patch v14: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging, scroll and live edge resize.
@@ -2194,6 +2195,98 @@ OLDV15
         AppKit.set_image_scaling(view, 2u64)
         AppKit.set_image_alignment(view, 2u64)
 NEWV15
+
+}
+
+
+# v16: keep window moves responsive by driving the frame origin from host polls
+# while a header drag is active and suppress redundant move redraws; restore the
+# edge resize cursor; add double-click header zoom binding in the app UI.
+if (index($src, $marker_v16) < 0) {
+
+replace_once(<<'OLDV16', <<'NEWV16', 'v16 marker');
+// rterm mac-host patch v15: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging, scroll and custom-only edge resize without frame scaling.
+OLDV16
+// rterm mac-host patch v16: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, edge cursors and custom-only edge resize.
+NEWV16
+
+replace_once(<<'OLDV16', <<'NEWV16', 'v16 HostState cursor kind');
+    pub resize_my: f64,
+    pub events_len: u32,
+OLDV16
+    pub resize_my: f64,
+    pub cursor_kind: u32,
+    pub events_len: u32,
+NEWV16
+
+replace_once(<<'OLDV16', <<'NEWV16', 'v16 make_state cursor kind');
+        resize_my: 0.0
+        events_len: 0u32
+OLDV16
+        resize_my: 0.0
+        cursor_kind: 0u32
+        events_len: 0u32
+NEWV16
+
+replace_once(<<'OLDV16', <<'NEWV16', 'v16 AppKit cursor and button selectors');
+    @objc("momentumPhase") fn scroll_momentum(ev: ObjcId) -> u64;
+    @objc("setImageAlignment:") fn set_image_alignment(view: ObjcId, mode: u64);
+OLDV16
+    @objc("momentumPhase") fn scroll_momentum(ev: ObjcId) -> u64;
+    @objc("pressedMouseButtons") fn pressed_mouse_buttons(cls: ObjcId) -> u64;
+    @objc("arrowCursor") fn arrow_cursor(cls: ObjcId) -> ObjcId;
+    @objc("resizeLeftRightCursor") fn resize_lr_cursor(cls: ObjcId) -> ObjcId;
+    @objc("resizeUpDownCursor") fn resize_ud_cursor(cls: ObjcId) -> ObjcId;
+    @objc("set") fn cursor_set(cursor: ObjcId);
+    @objc("setImageAlignment:") fn set_image_alignment(view: ObjcId, mode: u64);
+NEWV16
+
+replace_once(<<'OLDV16', <<'NEWV16', 'v16 suppress drag move flood');
+                if !resize_event && st.events_len < 8u32 {
+                    let packed = mouse_pos_blood(host, ev.raw)
+OLDV16
+                let suppress_drag_move = st.drag_active && (t == 5u64 || t == 6u64)
+                if !resize_event && !suppress_drag_move && st.events_len < 8u32 {
+                    let packed = mouse_pos_blood(host, ev.raw)
+NEWV16
+
+replace_once(<<'OLDV16', <<'NEWV16', 'v16 host drag pump and edge cursor');
+        AppKit.update_windows(app)
+OLDV16
+        if st.closed == 0u32 && st.window.raw != 0u64 {
+            if st.drag_active {
+                let ne_cls = CLib.get_class(std.ffi.cstr_static("NSEvent"))
+                if (AppKit.pressed_mouse_buttons(ne_cls) & 1u64) == 0u64 {
+                    st.drag_active = false
+                } else {
+                    let f_msg = raw_msg_send()
+                    if f_msg != 0u64 {
+                        let p = screen_mouse()
+                        RawObjc.point_void(f_msg, pv(st.window.raw), pv(sel_tok(std.ffi.cstr_static("setFrameOrigin:"))), p.x - st.drag_grab_x, p.y - st.drag_grab_y)
+                    }
+                }
+            }
+            let frame = ns_rect_for_key(st.window.raw, std.ffi.cstr_static("frame"))
+            let p = screen_mouse()
+            let lx = p.x - frame.x
+            let ly_top = (frame.y + frame.h) - p.y
+            let inside = lx >= 0.0 && lx <= frame.w && ly_top >= 0.0 && ly_top <= frame.h
+            let desired = 0u32
+            if st.resize_active {
+                if (st.resize_edges & 3u32) != 0u32 { desired = 1u32 } else if (st.resize_edges & 12u32) != 0u32 { desired = 2u32 }
+            } else if inside {
+                let edges = edge_bits(frame.w.to_f32(), frame.h.to_f32(), lx.to_f32(), ly_top.to_f32())
+                if (edges & 3u32) != 0u32 { desired = 1u32 } else if (edges & 12u32) != 0u32 { desired = 2u32 }
+            }
+            if desired != st.cursor_kind {
+                let cls = CLib.get_class(std.ffi.cstr_static("NSCursor"))
+                let cur = if desired == 1u32 { AppKit.resize_lr_cursor(cls) } else if desired == 2u32 { AppKit.resize_ud_cursor(cls) } else { AppKit.arrow_cursor(cls) }
+                if cur.raw != 0u64 { AppKit.cursor_set(cur) }
+                st.cursor_kind = desired
+            }
+        }
+        AppKit.update_windows(app)
+NEWV16
 
 }
 

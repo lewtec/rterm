@@ -2363,6 +2363,16 @@ fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
                     draw_tab(state, mut v, index)
                 }
             })
+            v.on_input(|move e| match e.kind {
+                .Down { button, clicks } => {
+                    if button is .Left && clicks >= 2u32 {
+                        .Send(Msg.WindowToggleZoom)
+                    } else {
+                        .Pass
+                    }
+                },
+                _ => .Pass,
+            })
             v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
                 match ev.kind {
                     .Start => .Some(Msg.WindowDragStart),
