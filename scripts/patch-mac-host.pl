@@ -486,8 +486,8 @@ replace_once(<<'OLDV5', <<'NEWV5', 'MacGfx image indirects');
 }
 OLDV5
     @indirect fn msg_value_get(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, out: std.ffi.MutPtr<()>, size: std.ffi.CULong);
-    @indirect fn data_provider(fp: u64, info: std.ffi.Ptr<()>, data: std.ffi.Ptr<u8>, size: std.ffi.CSize, release: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>>;
-    @indirect fn image_create(fp: u64, w: std.ffi.CSize, h: std.ffi.CSize, bpc: std.ffi.CSize, bpp: std.ffi.CSize, bpr: std.ffi.CSize, space: std.ffi.Ptr<()>, bitmap_info: u32, provider: std.ffi.Ptr<()>, decode: std.ffi.Ptr<()>, interpolate: u32, intent: u32) -> Option<std.ffi.Ptr<()>>;
+    @indirect fn data_provider(fp: u64, info: Option<std.ffi.Ptr<()>>, data: std.ffi.Ptr<u8>, size: std.ffi.CSize, release: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>>;
+    @indirect fn image_create(fp: u64, w: std.ffi.CSize, h: std.ffi.CSize, bpc: std.ffi.CSize, bpp: std.ffi.CSize, bpr: std.ffi.CSize, space: std.ffi.Ptr<()>, bitmap_info: u32, provider: std.ffi.Ptr<()>, decode: Option<std.ffi.Ptr<()>>, interpolate: u32, intent: u32) -> Option<std.ffi.Ptr<()>>;
     @indirect fn draw_image(fp: u64, ctx: std.ffi.Ptr<()>, move rect: NsRect, image: std.ffi.Ptr<()>);
     @indirect fn set_alpha(fp: u64, ctx: std.ffi.Ptr<()>, a: f64);
     @indirect fn set_interp(fp: u64, ctx: std.ffi.Ptr<()>, quality: u32);
@@ -1104,9 +1104,9 @@ replace_once(<<'OLDV7', <<'NEWV7', 'v7 draw_image_mac slot data');
     let cgimg = opt_p(MacGfx.image_create(rs.cg_image_create, std.ffi.CSize.from_u64(img_w), std.ffi.CSize.from_u64(img_h), std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(32u64), std.ffi.CSize.from_u64(img_w * 4u64), pv(rs.space), 1u32 | (4u32 << 12u32), pv(provider), p_at<()>(0u64), 0u32, 0u32))
 OLDV7
     let size_bytes = slot.w * slot.h * 4u64
-    let provider = opt_p(MacGfx.data_provider(rs.cg_data_provider, p_at<()>(0u64), p_at<u8>(slot.data), std.ffi.CSize.from_u64(size_bytes), p_at<()>(0u64)))
+    let provider = opt_p(MacGfx.data_provider(rs.cg_data_provider, Option<std.ffi.Ptr<()>>.None, p_at<u8>(slot.data), std.ffi.CSize.from_u64(size_bytes), Option<std.ffi.Ptr<()>>.None))
     if provider == 0u64 { return }
-    let cgimg = opt_p(MacGfx.image_create(rs.cg_image_create, std.ffi.CSize.from_u64(slot.w), std.ffi.CSize.from_u64(slot.h), std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(32u64), std.ffi.CSize.from_u64(slot.w * 4u64), pv(rs.space), 1u32 | (4u32 << 12u32), pv(provider), p_at<()>(0u64), 0u32, 0u32))
+    let cgimg = opt_p(MacGfx.image_create(rs.cg_image_create, std.ffi.CSize.from_u64(slot.w), std.ffi.CSize.from_u64(slot.h), std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(32u64), std.ffi.CSize.from_u64(slot.w * 4u64), pv(rs.space), 1u32 | (4u32 << 12u32), pv(provider), Option<std.ffi.Ptr<()>>.None, 0u32, 0u32))
 NEWV7
 
 replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_layer_mac');
