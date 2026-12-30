@@ -19,7 +19,8 @@ my $marker_v1 = "// rterm linux-host patch v1";
 my $marker_v2 = "// rterm linux-host patch v2";
 my $marker_v3 = "// rterm linux-host patch v3";
 my $marker_v4 = "// rterm linux-host patch v4";
-if (index($src, $marker_v4) >= 0) {
+my $marker_v5 = "// rterm linux-host patch v5";
+if (index($src, $marker_v5) >= 0) {
     exit 0;
 }
 
@@ -32,7 +33,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker');
     r##"namespace bloody_linux_ffi
@@ -75,7 +76,7 @@ NEW
 
 # v2: two-layer rendering (base then overlay) with draw bands and QUAD_FROST
 # backdrop blur, matching ui.engine's frame contract on the pure-Blood Cairo host.
-if (index($src, $marker_v2) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm linux-host patch v1: printable fallback for Ctrl/Super chords.
@@ -412,6 +413,8 @@ NEW
 
 }
 
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+
 # v3: keep enough image slots for the app icon and the UI icon pack.
 replace_once(<<'OLDV3', <<'NEWV3', 'v3 marker');
 // rterm linux-host patch v2: printable chords, two-layer bands and frosted backdrop blur.
@@ -424,6 +427,10 @@ const S_IMG_SLOTS: u64 = 4u64
 OLDV3
 const S_IMG_SLOTS: u64 = 8u64
 NEWV3
+
+}
+
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
 
 # v4: honor WindowHost.font on the monospace slot for custom terminal fonts.
 replace_once(<<'OLDV4', <<'NEWV4', 'v4 marker');
@@ -542,6 +549,436 @@ pub fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 {
     }
 }
 NEWV4
+
+}
+
+if (index($src, $marker_v5) < 0) {
+
+# v5: real X11 CLIPBOARD/PRIMARY selection read/write for terminal and field copy/paste.
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
+// rterm linux-host patch v4: printable chords, layers, blur, images and custom mono font.
+OLDV5
+// rterm linux-host patch v5: printable chords, layers, blur, images, custom mono font and X11 clipboard.
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 HostState clipboard fields');
+    pub font_buf: std.ffi.MutPtr<u8>,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+OLDV5
+    pub font_buf: std.ffi.MutPtr<u8>,
+    pub clip_buf: std.ffi.MutPtr<u8>,
+    pub clip_len: u64,
+    pub clip_read: std.ffi.MutPtr<u8>,
+    pub clip_read_len: u64,
+    pub clip_read_fresh: bool,
+    pub clip_read_done: bool,
+    pub clip_read_ok: bool,
+    pub atom_clip: u64,
+    pub atom_primary: u64,
+    pub atom_utf8: u64,
+    pub atom_targets: u64,
+    pub atom_string: u64,
+    pub atom_text: u64,
+    pub atom_prop: u64,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 empty_host clipboard fields');
+        font_buf: std.ffi.MutPtr.null<u8>(),
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+OLDV5
+        font_buf: std.ffi.MutPtr.null<u8>(),
+        clip_buf: std.ffi.MutPtr.null<u8>(),
+        clip_len: 0u64,
+        clip_read: std.ffi.MutPtr.null<u8>(),
+        clip_read_len: 0u64,
+        clip_read_fresh: false,
+        clip_read_done: false,
+        clip_read_ok: false,
+        atom_clip: 0u64,
+        atom_primary: 0u64,
+        atom_utf8: 0u64,
+        atom_targets: 0u64,
+        atom_string: 0u64,
+        atom_text: 0u64,
+        atom_prop: 0u64,
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 release clipboard buffers');
+    free_typed(st.font_buf)
+    free_typed(st.lookup_ks)
+OLDV5
+    free_typed(st.font_buf)
+    free_typed(st.clip_buf)
+    free_typed(st.clip_read)
+    free_typed(st.lookup_ks)
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 selection event structs');
+/// One pointer-width word for C out-parameters declared as `unsigned long *` (KeySym, Atom).
+@repr(C) @derive(Copy)
+struct XWordCell { pub bits: std.ffi.Ptr<()> }
+OLDV5
+/// One pointer-width word for C out-parameters declared as `unsigned long *` (KeySym, Atom).
+@repr(C) @derive(Copy)
+struct XWordCell { pub bits: std.ffi.Ptr<()> }
+@repr(C) @derive(Copy)
+struct XSelectionRequestEvent {
+    pub ty: i32,
+    pub serial: std.ffi.Ptr<()>,
+    pub send_event: i32,
+    pub display: std.ffi.MutPtr<()>,
+    pub owner: std.ffi.Ptr<()>,
+    pub requestor: std.ffi.Ptr<()>,
+    pub selection: std.ffi.Ptr<()>,
+    pub target: std.ffi.Ptr<()>,
+    pub property: std.ffi.Ptr<()>,
+    pub time: std.ffi.Ptr<()>,
+}
+@repr(C) @derive(Copy)
+struct XSelectionEvent {
+    pub ty: i32,
+    pub serial: std.ffi.Ptr<()>,
+    pub send_event: i32,
+    pub display: std.ffi.MutPtr<()>,
+    pub requestor: std.ffi.Ptr<()>,
+    pub selection: std.ffi.Ptr<()>,
+    pub target: std.ffi.Ptr<()>,
+    pub property: std.ffi.Ptr<()>,
+    pub time: std.ffi.Ptr<()>,
+}
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 modbits primary ctrl');
+fn modbits(state: u32) -> u32 {
+    let m = 0u32
+    if (state & 1u32) != 0u32 { m |= 2u32 }
+    if (state & 4u32) != 0u32 { m |= 8u32 }
+    if (state & 8u32) != 0u32 { m |= 4u32 }
+    if (state & 64u32) != 0u32 { m |= 1u32 }
+    m
+}
+OLDV5
+fn modbits(state: u32) -> u32 {
+    let m = 0u32
+    if (state & 1u32) != 0u32 { m |= 2u32 }
+    if (state & 4u32) != 0u32 { m |= 1u32 }
+    if (state & 8u32) != 0u32 { m |= 4u32 }
+    if (state & 64u32) != 0u32 { m |= 8u32 }
+    m
+}
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 XCall clipboard bindings');
+    @indirect fn free_gc(fp: u64, display: std.ffi.MutPtr<()>, gc: std.ffi.MutPtr<()>) -> i32;
+}
+OLDV5
+    @indirect fn free_gc(fp: u64, display: std.ffi.MutPtr<()>, gc: std.ffi.MutPtr<()>) -> i32;
+    @indirect fn set_selection_owner(fp: u64, display: std.ffi.MutPtr<()>, selection: std.ffi.CULong, owner: std.ffi.CULong, time: std.ffi.CULong) -> i32;
+    @indirect fn get_selection_owner(fp: u64, display: std.ffi.MutPtr<()>, selection: std.ffi.CULong) -> std.ffi.CULong;
+    @indirect fn convert_selection(fp: u64, display: std.ffi.MutPtr<()>, selection: std.ffi.CULong, target: std.ffi.CULong, property: std.ffi.CULong, requestor: std.ffi.CULong, time: std.ffi.CULong) -> i32;
+    @indirect fn change_property(fp: u64, display: std.ffi.MutPtr<()>, win: std.ffi.CULong, property: std.ffi.CULong, ty: std.ffi.CULong, format: i32, mode: i32, data: std.ffi.Ptr<u8>, nelements: i32) -> i32;
+    @indirect fn get_window_property(fp: u64, display: std.ffi.MutPtr<()>, win: std.ffi.CULong, property: std.ffi.CULong, offset: std.ffi.CLong, length: std.ffi.CLong, delete: i32, req_type: std.ffi.CULong, actual_type: std.ffi.MutPtr<XWordCell>, actual_format: std.ffi.MutPtr<i32>, nitems: std.ffi.MutPtr<XWordCell>, bytes_after: std.ffi.MutPtr<XWordCell>, prop_return: std.ffi.MutPtr<XWordCell>) -> i32;
+    @indirect fn delete_property(fp: u64, display: std.ffi.MutPtr<()>, win: std.ffi.CULong, property: std.ffi.CULong) -> i32;
+    @indirect fn send_event(fp: u64, display: std.ffi.MutPtr<()>, win: std.ffi.CULong, propagate: i32, event_mask: std.ffi.CLong, ev: std.ffi.MutPtr<()>) -> i32;
+    @indirect fn xfree(fp: u64, p: std.ffi.MutPtr<()>) -> i32;
+}
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 XCall slot constants');
+const F_XFREEGC: u64 = 88u64
+OLDV5
+const F_XFREEGC: u64 = 88u64
+const F_XSETOWN: u64 = 89u64
+const F_XGETOWN: u64 = 90u64
+const F_XCONVERT: u64 = 91u64
+const F_XCHANGEPROP: u64 = 92u64
+const F_XGETPROP: u64 = 93u64
+const F_XDELPROP: u64 = 94u64
+const F_XSEND: u64 = 95u64
+const F_XFREE: u64 = 96u64
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 load_x11 clipboard symbols');
+        && load_fn(host, lib, F_XFREEGC, std.ffi.cstr_static("XFreeGC"))
+}
+OLDV5
+        && load_fn(host, lib, F_XFREEGC, std.ffi.cstr_static("XFreeGC"))
+        && load_fn(host, lib, F_XSETOWN, std.ffi.cstr_static("XSetSelectionOwner"))
+        && load_fn(host, lib, F_XGETOWN, std.ffi.cstr_static("XGetSelectionOwner"))
+        && load_fn(host, lib, F_XCONVERT, std.ffi.cstr_static("XConvertSelection"))
+        && load_fn(host, lib, F_XCHANGEPROP, std.ffi.cstr_static("XChangeProperty"))
+        && load_fn(host, lib, F_XGETPROP, std.ffi.cstr_static("XGetWindowProperty"))
+        && load_fn(host, lib, F_XDELPROP, std.ffi.cstr_static("XDeleteProperty"))
+        && load_fn(host, lib, F_XSEND, std.ffi.cstr_static("XSendEvent"))
+        && load_fn(host, lib, F_XFREE, std.ffi.cstr_static("XFree"))
+}
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 clipboard helper functions');
+fn destroy_backing(host: u64) needs { std.Unsafe, XCall, CairoCall } {
+OLDV5
+fn clipboard_clear_read(host: u64) needs { std.Unsafe, LinuxSys } {
+    let cur = st_read(host)
+    if !cur.clip_read.is_null() {
+        let _ = LinuxSys.free(cur.clip_read)
+        cur.clip_read = std.ffi.MutPtr.null<u8>()
+    }
+    cur.clip_read_len = 0u64
+    cur.clip_read_done = false
+    cur.clip_read_ok = false
+    st_write(host, cur)
+}
+
+fn serve_selection_request(host: u64, req: XSelectionRequestEvent) needs { std.Unsafe, XCall } {
+    let cur = st_read(host)
+    if cur.display.is_null() || cur.xevent.is_null() { return }
+    let target = req.target.raw()
+    let property = if req.property.raw() != 0u64 { req.property.raw() } else { target }
+    let out_prop = property
+    let ok = false
+    if target == cur.atom_targets && !cur.scratch.is_null() {
+        let words: std.ffi.MutPtr<u64> = mut_at<u64>(cur.scratch.raw())
+        words.write_at(0u64, cur.atom_utf8)
+        words.write_at(1u64, cur.atom_string)
+        words.write_at(2u64, cur.atom_text)
+        let _ = XCall.change_property(fn_at(host, F_XCHANGEPROP), cur.display, xcu(req.requestor.raw()), xcu(property), xcu(cur.atom_targets), 32i32, 0i32, std.ffi.Ptr.from_raw<u8>(cur.scratch.raw()), 3i32)
+        ok = true
+    } else if target == cur.atom_utf8 || target == cur.atom_string || target == cur.atom_text {
+        if !cur.clip_buf.is_null() && cur.clip_len > 0u64 {
+            let ty = if target == cur.atom_string { cur.atom_string } else { cur.atom_utf8 }
+            let _ = XCall.change_property(fn_at(host, F_XCHANGEPROP), cur.display, xcu(req.requestor.raw()), xcu(property), xcu(ty), 8i32, 0i32, std.ffi.Ptr.as_const(cur.clip_buf), cur.clip_len.to_i32())
+            ok = true
+        }
+    }
+    if !ok { out_prop = 0u64 }
+    let notify = XSelectionEvent {
+        ty: 31i32,
+        serial: std.ffi.Ptr.null<()>(),
+        send_event: 0i32,
+        display: cur.display,
+        requestor: req.requestor,
+        selection: req.selection,
+        target: req.target,
+        property: std.ffi.Ptr.from_raw<()>(out_prop),
+        time: req.time,
+    }
+    mut_at<XSelectionEvent>(cur.xevent.raw()).write(notify)
+    let _ = XCall.send_event(fn_at(host, F_XSEND), cur.display, xcu(req.requestor.raw()), 0i32, std.ffi.CLong.from_i64(0i64), cur.xevent)
+    let _ = XCall.flush(fn_at(host, F_XFLUSH), cur.display)
+}
+
+fn finish_selection_read(host: u64, sev: XSelectionEvent) needs { std.Unsafe, LinuxSys, XCall } {
+    let cur = st_read(host)
+    if cur.display.is_null() || cur.scratch.is_null() { return }
+    let prop = sev.property.raw()
+    let data: std.ffi.MutPtr<u8> = std.ffi.MutPtr.null<u8>()
+    let nbytes = 0u64
+    let ok = false
+    if prop != 0u64 && sev.selection.raw() == cur.atom_clip {
+        let aux = cur.scratch.raw()
+        let atype_p = mut_at<XWordCell>(aux + 0u64)
+        let fmt_p = mut_at<i32>(aux + 8u64)
+        let nitems_p = mut_at<XWordCell>(aux + 16u64)
+        let after_p = mut_at<XWordCell>(aux + 24u64)
+        let prop_p = mut_at<XWordCell>(aux + 32u64)
+        atype_p.write(xword_cell(0u64))
+        fmt_p.write(0i32)
+        nitems_p.write(xword_cell(0u64))
+        after_p.write(xword_cell(0u64))
+        prop_p.write(xword_cell(0u64))
+        let status = XCall.get_window_property(fn_at(host, F_XGETPROP), cur.display, cur.win, xcu(prop), std.ffi.CLong.from_i64(0i64), std.ffi.CLong.from_i64(4_194_304i64), 1i32, xcu(0u64), atype_p, fmt_p, nitems_p, after_p, prop_p)
+        let fmt = fmt_p.read()
+        let nitems = nitems_p.read().bits.raw()
+        let raw = prop_p.read().bits.raw()
+        if raw != 0u64 {
+            if status == 0i32 && fmt == 8i32 && nitems > 0u64 && nitems <= 16_777_216u64 {
+                let buf = alloc_bytes(nitems)
+                if !buf.is_null() {
+                    let src: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw<u8>(raw)
+                    let i = 0u64
+                    while i < nitems {
+                        buf.write_at(i, src.read_at(i))
+                        i += 1u64
+                    }
+                    data = buf
+                    nbytes = nitems
+                    ok = true
+                }
+            }
+            let _ = XCall.xfree(fn_at(host, F_XFREE), mut_at<()>(raw))
+        } else if status == 0i32 {
+            ok = true
+        }
+    }
+    if !cur.clip_read.is_null() {
+        let _ = LinuxSys.free(cur.clip_read)
+    }
+    cur.clip_read = data
+    cur.clip_read_len = nbytes
+    cur.clip_read_done = true
+    cur.clip_read_ok = ok
+    st_write(host, cur)
+}
+
+fn clipboard_fetch(host: u64) -> bool needs { std.Unsafe, LinuxSys, XCall, CairoCall } {
+    let cur = st_read(host)
+    if cur.display.is_null() || cur.win.to_u64() == 0u64 || cur.atom_clip == 0u64 { return false }
+    clipboard_clear_read(host)
+    let owner = XCall.get_selection_owner(fn_at(host, F_XGETOWN), cur.display, xcu(cur.atom_clip)).to_u64()
+    if owner == 0u64 { return false }
+    if owner == cur.win.to_u64() {
+        if cur.clip_buf.is_null() || cur.clip_len == 0u64 || cur.clip_len > 16_777_216u64 { return false }
+        let buf = alloc_bytes(cur.clip_len)
+        if buf.is_null() { return false }
+        let i = 0u64
+        while i < cur.clip_len {
+            buf.write_at(i, cur.clip_buf.read_at(i))
+            i += 1u64
+        }
+        let now = st_read(host)
+        now.clip_read = buf
+        now.clip_read_len = cur.clip_len
+        now.clip_read_ok = true
+        now.clip_read_done = true
+        st_write(host, now)
+        return true
+    }
+    let _ = XCall.delete_property(fn_at(host, F_XDELPROP), cur.display, cur.win, xcu(cur.atom_prop))
+    let _ = XCall.convert_selection(fn_at(host, F_XCONVERT), cur.display, xcu(cur.atom_clip), xcu(cur.atom_utf8), xcu(cur.atom_prop), cur.win, xcu(0u64))
+    let _ = XCall.flush(fn_at(host, F_XFLUSH), cur.display)
+    let i = 0u64
+    while i < 1000u64 {
+        process_x(host)
+        let now = st_read(host)
+        if now.clip_read_done { return now.clip_read_ok }
+        let _ = LinuxSys.usleep(1000u32)
+        i += 1u64
+    }
+    false
+}
+
+fn destroy_backing(host: u64) needs { std.Unsafe, XCall, CairoCall } {
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 process_x needs LinuxSys');
+fn process_x(host: u64) needs { std.Unsafe, XCall, CairoCall } {
+OLDV5
+fn process_x(host: u64) needs { std.Unsafe, XCall, CairoCall, LinuxSys } {
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 process_x selection events');
+        let ty = ev_read<i32>(xev)
+        if ty == 22i32 {
+OLDV5
+        let ty = ev_read<i32>(xev)
+        if ty == 30i32 {
+            let req = ev_read<XSelectionRequestEvent>(xev)
+            serve_selection_request(host, req)
+        } else if ty == 31i32 {
+            let sev = ev_read<XSelectionEvent>(xev)
+            finish_selection_read(host, sev)
+        } else if ty == 22i32 {
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 setup_host clipboard atoms');
+    st.win = win
+    st_write(host, st)
+    let title_ptr = put_cstr(host, title)
+OLDV5
+    st.win = win
+    st.atom_clip = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("CLIPBOARD"), 0i32).to_u64()
+    st.atom_primary = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("PRIMARY"), 0i32).to_u64()
+    st.atom_utf8 = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("UTF8_STRING"), 0i32).to_u64()
+    st.atom_targets = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("TARGETS"), 0i32).to_u64()
+    st.atom_string = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("STRING"), 0i32).to_u64()
+    st.atom_text = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("TEXT"), 0i32).to_u64()
+    st.atom_prop = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("RTERM_CLIPBOARD"), 0i32).to_u64()
+    st_write(host, st)
+    let title_ptr = put_cstr(host, title)
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 clipboard bindings');
+@c_fn("blood_ui_clipboard_read")
+pub fn clipboard_read(host: u64, mut out: [u8]) -> u64 { let _ = (host, out); 0u64 }
+@c_fn("blood_ui_clipboard_write")
+pub fn clipboard_write(host: u64, text: [u8]) -> u64 { let _ = (host, text); 0u64 }
+OLDV5
+@c_fn("blood_ui_clipboard_read")
+pub fn clipboard_read(host: u64, mut out: [u8]) -> u64 {
+    provide { std.Unsafe } {
+        provide { LinuxSys, XCall, CairoCall } {
+            if host == 0u64 { return 0u64 }
+            let st = st_read(host)
+            let use_cache = out.len > 0u64 && st.clip_read_fresh && !st.clip_read.is_null() && st.clip_read_len > 0u64
+            if !use_cache {
+                let ok = clipboard_fetch(host)
+                if !ok { return 0u64 }
+            }
+            let cur = st_read(host)
+            let n = cur.clip_read_len
+            if out.len == 0u64 {
+                if n > 0u64 && !cur.clip_read.is_null() {
+                    cur.clip_read_fresh = true
+                    st_write(host, cur)
+                    return n
+                }
+                return 0u64
+            }
+            if n == 0u64 || n > out.len || cur.clip_read.is_null() { return 0u64 }
+            let i = 0u64
+            while i < n {
+                out[i] = cur.clip_read.read_at(i)
+                i += 1u64
+            }
+            cur.clip_read_fresh = false
+            st_write(host, cur)
+            n
+        }
+    }
+}
+@c_fn("blood_ui_clipboard_write")
+pub fn clipboard_write(host: u64, text: [u8]) -> u64 {
+    provide { std.Unsafe } {
+        provide { LinuxSys, XCall, CairoCall } {
+            if host == 0u64 { return 0u64 }
+            let cur = st_read(host)
+            if cur.display.is_null() || cur.win.to_u64() == 0u64 || cur.atom_clip == 0u64 { return 0u64 }
+            if !cur.clip_buf.is_null() {
+                let _ = LinuxSys.free(cur.clip_buf)
+                cur.clip_buf = std.ffi.MutPtr.null<u8>()
+            }
+            cur.clip_len = 0u64
+            cur.clip_read_fresh = false
+            if text.len == 0u64 {
+                let _ = XCall.set_selection_owner(fn_at(host, F_XSETOWN), cur.display, xcu(cur.atom_clip), xcu(0u64), xcu(0u64))
+                let _ = XCall.set_selection_owner(fn_at(host, F_XSETOWN), cur.display, xcu(cur.atom_primary), xcu(0u64), xcu(0u64))
+                let _ = XCall.flush(fn_at(host, F_XFLUSH), cur.display)
+                st_write(host, cur)
+                return 1u64
+            }
+            if text.len > 67_108_864u64 { return 0u64 }
+            let buf = alloc_bytes(text.len)
+            if buf.is_null() { return 0u64 }
+            let i = 0u64
+            while i < text.len {
+                buf.write_at(i, text[i])
+                i += 1u64
+            }
+            cur.clip_buf = buf
+            cur.clip_len = text.len
+            st_write(host, cur)
+            let _ = XCall.set_selection_owner(fn_at(host, F_XSETOWN), cur.display, xcu(cur.atom_clip), cur.win, xcu(0u64))
+            let _ = XCall.set_selection_owner(fn_at(host, F_XSETOWN), cur.display, xcu(cur.atom_primary), cur.win, xcu(0u64))
+            let _ = XCall.flush(fn_at(host, F_XFLUSH), cur.display)
+            1u64
+        }
+    }
+}
+NEWV5
+
+}
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";
 print {$out} $src;

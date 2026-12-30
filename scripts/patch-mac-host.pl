@@ -25,7 +25,8 @@ my $marker_v5 = "// rterm mac-host patch v5";
 my $marker_v6 = "// rterm mac-host patch v6";
 my $marker_v7 = "// rterm mac-host patch v7";
 my $marker_v8 = "// rterm mac-host patch v8";
-if (index($src, $marker_v8) >= 0) {
+my $marker_v9 = "// rterm mac-host patch v9";
+if (index($src, $marker_v9) >= 0) {
     exit 0;
 }
 
@@ -38,7 +39,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -352,7 +353,7 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
@@ -391,7 +392,7 @@ NEW
 
 # v3: do not hand already-translated key events to AppKit, which beeps for
 # unhandled Return/Enter keyDowns in the key window.
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v3 marker');
 // rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
@@ -412,6 +413,8 @@ OLD
 NEW
 
 }
+
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
 
 # v4: emit EV_QUIT when the user closes the last window so the process exits.
 replace_once(<<'OLD', <<'NEW', 'v4 marker');
@@ -449,6 +452,10 @@ OLD
         }
         if st.render != 0u64 && st.events_len < 8u32 {
 NEW
+
+}
+
+if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
 
 # v5: render uploaded RGBA images (real app icon) through CoreGraphics.
 replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
@@ -654,6 +661,10 @@ pub fn release_image(host: u64, id: u64) -> u64 {
     }
 }
 NEWV5
+
+}
+
+if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
 
 # v6: two-layer rendering (base then overlay), draw bands, and frosted backdrop blur.
 replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
@@ -946,6 +957,10 @@ pub fn present_frame(host: u64, quads: [QuadInst], tris: [TriInst], icons: [u8],
 }
 NEWV6
 
+}
+
+if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+
 # v7: keep multiple uploaded images (app icon + UI icon pack) simultaneously.
 replace_once(<<'OLDV7', <<'NEWV7', 'v7 marker');
 // rterm mac-host patch v6: autorelease pools, live resize, chords, images, layers, frosted blur.
@@ -1159,6 +1174,10 @@ replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_frame call');
 OLDV7
         present_render(rs, quads, images, runs, text_bytes, clips, st.images)
 NEWV7
+
+}
+
+if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
 
 # v8: honor WindowHost.font on the monospace slot via CTFontCreateWithName.
 replace_once(<<'OLDV8', <<'NEWV8', 'v8 marker');
@@ -1400,6 +1419,93 @@ pub fn release_image(host: u64, id: u64) -> u64 {
     }
 }
 NEWV7
+
+}
+
+if (index($src, $marker_v9) < 0) {
+
+# v9: real NSPasteboard clipboard read/write through AppKit selectors.
+replace_once(<<'OLDV9', <<'NEWV9', 'v9 marker');
+// rterm mac-host patch v8: resize, chords, icon pack images, layers, blur and custom mono font.
+OLDV9
+// rterm mac-host patch v9: resize, chords, icon pack images, layers, blur, custom mono font and clipboard.
+NEWV9
+
+replace_once(<<'OLDV9', <<'NEWV9', 'v9 AppKit pasteboard methods');
+    @objc("modifierFlags") fn ev_mods(ev: ObjcId) -> u64;
+}
+OLDV9
+    @objc("modifierFlags") fn ev_mods(ev: ObjcId) -> u64;
+    @objc("generalPasteboard") fn general_pasteboard(cls: ObjcId) -> u64;
+    @objc("clearContents") fn clear_contents(pb: ObjcId) -> i64;
+    @objc("setString:forType:") fn set_string(pb: ObjcId, s: ObjcId, ty: ObjcId) -> u64;
+    @objc("stringForType:") fn string_for_type(pb: ObjcId, ty: ObjcId) -> u64;
+    @objc("UTF8String") fn utf8_string(s: ObjcId) -> u64;
+    @objc("lengthOfBytesUsingEncoding:") fn length_of_bytes(s: ObjcId, enc: u64) -> u64;
+}
+NEWV9
+
+replace_once(<<'OLDV9', <<'NEWV9', 'v9 clipboard bindings');
+@c_fn("blood_ui_clipboard_read")
+pub fn clipboard_read(host: u64, mut out: [u8]) -> u64 { let _ = (host, out); 0u64 }
+@c_fn("blood_ui_clipboard_write")
+pub fn clipboard_write(host: u64, text: [u8]) -> u64 { let _ = (host, text); 0u64 }
+OLDV9
+@c_fn("blood_ui_clipboard_read")
+pub fn clipboard_read(host: u64, mut out: [u8]) -> u64 {
+    provide { std.Unsafe, std.mem.Arena, CLib, AppKit } {
+        let _ = host
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        let pb_cls = CLib.get_class(std.ffi.cstr_static("NSPasteboard"))
+        let pb_raw = AppKit.general_pasteboard(pb_cls)
+        if pb_raw == 0u64 { return 0u64 }
+        let pb = ObjcId { raw: pb_raw }
+        let ns_cls = CLib.get_class(std.ffi.cstr_static("NSString"))
+        let ty = AppKit.nsstring(ns_cls, std.ffi.cstr_static("public.utf8-plain-text"))
+        let s_raw = AppKit.string_for_type(pb, ty)
+        if s_raw == 0u64 { return 0u64 }
+        let s = ObjcId { raw: s_raw }
+        let n = AppKit.length_of_bytes(s, 4u64)
+        if out.len == 0u64 { return n }
+        if n == 0u64 || n > out.len { return 0u64 }
+        let ptr = AppKit.utf8_string(s)
+        if ptr == 0u64 { return 0u64 }
+        let src: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(ptr)
+        let i = 0u64
+        while i < n {
+            out[i] = src.read_at(i)
+            i += 1u64
+        }
+        n
+    }
+}
+@c_fn("blood_ui_clipboard_write")
+pub fn clipboard_write(host: u64, text: [u8]) -> u64 {
+    provide { std.Unsafe, std.mem.Arena, CLib, AppKit } {
+        let _ = host
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        let pb_cls = CLib.get_class(std.ffi.cstr_static("NSPasteboard"))
+        let pb_raw = AppKit.general_pasteboard(pb_cls)
+        if pb_raw == 0u64 { return 0u64 }
+        let pb = ObjcId { raw: pb_raw }
+        let _ = AppKit.clear_contents(pb)
+        if text.len == 0u64 { return 1u64 }
+        let cstr = match try { std.ffi.CStr.from_bytes(text)? } {
+            .Ok(v) => v,
+            .Err(_) => return 0u64,
+        }
+        let ns_cls = CLib.get_class(std.ffi.cstr_static("NSString"))
+        let s = AppKit.nsstring(ns_cls, cstr)
+        let ty = AppKit.nsstring(ns_cls, std.ffi.cstr_static("public.utf8-plain-text"))
+        let ok = AppKit.set_string(pb, s, ty)
+        if (ok & 0xFFu64) != 0u64 { 1u64 } else { 0u64 }
+    }
+}
+NEWV9
+
+}
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";
 print {$out} $src;

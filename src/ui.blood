@@ -1,6 +1,12 @@
 /// Desktop UI for rterm: tab strip, terminal pane, place editor, session dialog and routes.
 namespace rterm.app
 
+@derive(Copy, Eq)
+enum ClipboardChord {
+    Copy,
+    Paste,
+}
+
 @derive(Copy, Eq, Show)
 pub enum KeyCode {
     Char(u32),
@@ -731,11 +737,78 @@ fn attach_place(
     state.notice = .None
 }
 
+const MAX_CLIPBOARD_BYTES: u64 = 67_108_864u64
+
+fn clipboard_read_text(host: u64) -> Option<str> needs { ui.WindowHost } {
+    if host == 0u64 { return .None }
+    let empty_buf: buf<u8> = std.buf.filled<u8>(0u64, 0u8)
+    let empty: [u8] = std.buf.slice_u8_mut(mut empty_buf, 0u64, 0u64)
+    let needed = ui.WindowHost.clipboard_read(host, mut empty)
+    if needed == 0u64 || needed > MAX_CLIPBOARD_BYTES { return .None }
+    let raw: buf<u8> = std.buf.filled<u8>(needed, 0u8)
+    let out: [u8] = std.buf.slice_u8_mut(mut raw, 0u64, needed)
+    let got = ui.WindowHost.clipboard_read(host, mut out)
+    if got == needed {
+        .Some(std.text.from_utf8_lossy(out[0u64..needed]))
+    } else {
+        .None
+    }
+}
+
+fn clipboard_write_text(host: u64, text: str) needs { ui.WindowHost } {
+    if host == 0u64 { return }
+    let bytes = std.bytes.of_str(text)
+    let _ = ui.WindowHost.clipboard_write(host, bytes.view_of())
+}
+
+priv fn clipboard_chord(
+    code: KeyCode,
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+    super_key: bool,
+) -> Option<ClipboardChord> {
+    if alt { return .None }
+    let ch = match code {
+        .Char(value) => if value >= 65u32 && value <= 90u32 { value + 32u32 } else { value },
+        _ => 0u32,
+    }
+    match ui.terminal.HostPlatform.current() {
+        .MacOs => {
+            let cmd_only = super_key && !shift && !ctrl
+            let ctrl_shift = ctrl && shift && !super_key
+            if (cmd_only || ctrl_shift) && ch == 99u32 { return .Some(.Copy) }
+            if (cmd_only || ctrl_shift) && ch == 118u32 { return .Some(.Paste) }
+            .None
+        },
+        .Other => {
+            let ctrl_shift = ctrl && shift && !super_key
+            if ctrl_shift && ch == 99u32 { return .Some(.Copy) }
+            if ctrl_shift && ch == 118u32 { return .Some(.Paste) }
+            if !ctrl && !super_key && shift {
+                match code {
+                    .Insert => return .Some(.Paste),
+                    _ => (),
+                }
+            }
+            if ctrl && !super_key && !shift {
+                match code {
+                    .Insert => return .Some(.Copy),
+                    _ => (),
+                }
+            }
+            .None
+        },
+    }
+}
+
 fn send_actions(
     mut session: ui.terminal.LocalSession,
+    host: u64,
     move actions: Vec<ui.terminal.PaneAction>,
-) needs { pty.PtySys, std.os.Libc } {
+) -> Option<str> needs { pty.PtySys, std.os.Libc, ui.WindowHost } {
     let drained = std.mem.replace(mut actions, Vec.new<ui.terminal.PaneAction>())
+    let paste_request: Option<str> = .None
     for action in move drained {
         match move action {
             .SendBytes(bytes) => {
@@ -744,9 +817,36 @@ fn send_actions(
             .ResizePty { size, pixels } => {
                 let _ = try { session.resize(size, pixels)? }
             },
-            .CopyText(_) | .OpenLink(_) | .RequestPaste | .Bell | .TitleChanged(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => (),
+            .CopyText(text) => {
+                clipboard_write_text(host, text)
+            },
+            .RequestPaste => {
+                paste_request = clipboard_read_text(host)
+            },
+            .OpenLink(_) | .Bell | .TitleChanged(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => (),
         }
     }
+    paste_request
+}
+
+fn handle_pane_actions(
+    move entry: LivePane,
+    host: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+    now_ns: u64,
+) -> LivePane needs { pty.PtySys, std.os.Libc, ui.WindowHost } {
+    let paste = send_actions(mut entry.session, host, move actions)
+    match paste {
+        .Some(text) => {
+            if text.len > 0u64 {
+                let next: Vec<ui.terminal.PaneAction> = Vec.new()
+                entry.pane.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut next)
+                let _ = send_actions(mut entry.session, host, move next)
+            }
+        },
+        .None => (),
+    }
+    entry
 }
 
 priv fn pane_mods(shift: bool, alt: bool, ctrl: bool, super_key: bool) -> vt.KeyMods {
@@ -785,15 +885,17 @@ fn dispatch_pane_input(
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
+    ui.WindowHost,
     std.sys.Clock,
 } {
+    let host = state.host
     let old = std.mem.replace(mut state.live, Option<LivePane>.None)
     match old {
         .Some(entry) => {
             let actions: Vec<ui.terminal.PaneAction> = Vec.new()
             entry.pane.handle_input(input, now_ns, mut actions)
-            send_actions(mut entry.session, move actions)
-            put_live(mut state, move entry)
+            let updated = handle_pane_actions(move entry, host, move actions, now_ns)
+            put_live(mut state, move updated)
         },
         .None => (),
     }
@@ -808,8 +910,10 @@ fn poll_entry(
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
+    ui.WindowHost,
     std.sys.Fs,
 } {
+    let host = state.host
     let changed = false
     if active && state.pending_resize {
         state.pending_resize = false
@@ -826,10 +930,10 @@ fn poll_entry(
             resize_now,
             mut resize_actions,
         )
-        send_actions(mut entry.session, move resize_actions)
+        entry = handle_pane_actions(move entry, host, move resize_actions, now_ns)
         let resize_tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.tick(now_ns, mut resize_tick_actions)
-        send_actions(mut entry.session, move resize_tick_actions)
+        entry = handle_pane_actions(move entry, host, move resize_tick_actions, now_ns)
         entry.pane.flush_snapshot()
         changed = true
     }
@@ -844,7 +948,7 @@ fn poll_entry(
                 let actions: Vec<ui.terminal.PaneAction> = Vec.new()
                 let data = state.rx.view_of()
                 entry.pane.feed_local(data, now_ns, limits, mut actions)
-                send_actions(mut entry.session, move actions)
+                entry = handle_pane_actions(move entry, host, move actions, now_ns)
                 entry.pane.mark_presented()
                 if !entry.saw_output {
                     entry.saw_output = true
@@ -883,7 +987,7 @@ fn poll_entry(
     if (mut_exit is .None) && (had_data || tick_due) {
         let tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.tick(now_ns, mut tick_actions)
-        send_actions(mut entry.session, move tick_actions)
+        entry = handle_pane_actions(move entry, host, move tick_actions, now_ns)
         if active { changed = true }
     }
     match entry.verbose_log {
@@ -929,6 +1033,7 @@ fn poll_live(mut state: RtermUi) -> bool needs {
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
+    ui.WindowHost,
     std.sys.Fs,
     std.sys.Clock,
 } {
@@ -1262,6 +1367,24 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         },
         .PaneKey { code, shift, alt, ctrl, super_key, repeat } => {
             let now_ns = std.sys.Clock.now()
+            if !repeat {
+                match clipboard_chord(code, shift, alt, ctrl, super_key) {
+                    .Some(.Copy) => {
+                        dispatch_pane_input(mut state, ui.terminal.PaneInput.Copy, now_ns)
+                        return
+                    },
+                    .Some(.Paste) => {
+                        match clipboard_read_text(state.host) {
+                            .Some(text) => if text.len > 0u64 {
+                                dispatch_pane_input(mut state, ui.terminal.PaneInput.Paste(text), now_ns)
+                            },
+                            .None => (),
+                        }
+                        return
+                    },
+                    .None => (),
+                }
+            }
             let mods = pane_mods(shift, alt, ctrl, super_key)
             let action = if repeat { vt.KeyAction.Repeat } else { vt.KeyAction.Press }
             let key = match code {
@@ -1531,8 +1654,10 @@ fn key_code(key: ui.KeyIn) -> KeyCode {
 fn pane_input_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
     let shift = e.mods.shift
     let alt = e.mods.opt
-    let ctrl = e.mods.ctrl
-    let super_key = e.mods.cmd
+    let (ctrl, super_key) = match ui.terminal.HostPlatform.current() {
+        .MacOs => (e.mods.ctrl, e.mods.cmd),
+        .Other => (e.mods.cmd, e.mods.ctrl),
+    }
     match e.kind {
         .Down { button, clicks } => {
             let code: u8 = match button {
@@ -2886,6 +3011,7 @@ fn poll_background(handle: u64) -> bool needs {
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
+    ui.WindowHost,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
