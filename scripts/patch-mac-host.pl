@@ -20,7 +20,8 @@ close $in;
 my $marker_v1 = "// rterm mac-host patch v1";
 my $marker_v2 = "// rterm mac-host patch v2";
 my $marker_v3 = "// rterm mac-host patch v3";
-if (index($src, $marker_v3) >= 0) {
+my $marker_v4 = "// rterm mac-host patch v4";
+if (index($src, $marker_v4) >= 0) {
     exit 0;
 }
 
@@ -33,7 +34,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -347,7 +348,7 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
-if (index($src, $marker_v2) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
@@ -386,6 +387,8 @@ NEW
 
 # v3: do not hand already-translated key events to AppKit, which beeps for
 # unhandled Return/Enter keyDowns in the key window.
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0) {
+
 replace_once(<<'OLD', <<'NEW', 'v3 marker');
 // rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
 OLD
@@ -402,6 +405,45 @@ OLD
             }
         }
         AppKit.update_windows(app)
+NEW
+
+}
+
+# v4: emit EV_QUIT when the user closes the last window so the process exits.
+replace_once(<<'OLD', <<'NEW', 'v4 marker');
+// rterm mac-host patch v3: autorelease pools, live resize, chord text, key beep fix and EV_RESIZE.
+OLD
+// rterm mac-host patch v4: autorelease pools, live resize, chord text, no key beep, close quits.
+NEW
+
+replace_once(<<'OLD', <<'NEW', 'AppKit window visibility selectors');
+    @objc("close") fn close(win: ObjcId);
+OLD
+    @objc("close") fn close(win: ObjcId);
+    @objc("isVisible") fn win_visible(win: ObjcId) -> u64;
+    @objc("isMiniaturized") fn win_minimized(win: ObjcId) -> u64;
+    @objc("isHidden") fn app_hidden(app: ObjcId) -> u64;
+NEW
+
+replace_once(<<'OLD', <<'NEW', 'window close EV_QUIT');
+        AppKit.update_windows(app)
+        if st.render != 0u64 && st.events_len < 8u32 {
+OLD
+        AppKit.update_windows(app)
+        if st.closed == 0u32 {
+            let visible = AppKit.win_visible(st.window) & 1u64
+            let minimized = AppKit.win_minimized(st.window) & 1u64
+            let hidden = AppKit.app_hidden(app) & 1u64
+            if visible == 0u64 && minimized == 0u64 && hidden == 0u64 {
+                st.closed = 1u32
+                if st.events_len < 8u32 {
+                    st.events[st.events_len.to_u64()] = HostEvent { kind: 10u32, mods: 0u32, a: 0i32, b: 0i32, t_ns: CLib.clock_gettime_nsec_np(6u32) }
+                    st.events_len += 1u32
+                    total += 1u64
+                }
+            }
+        }
+        if st.render != 0u64 && st.events_len < 8u32 {
 NEW
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";

@@ -105,6 +105,10 @@ pub struct RtermUi {
     pub pane_focused: bool,
     pub focus_attempts: u8,
     pub wheel_accum_y: f32,
+    pub font_measured: bool,
+    pub font_cell_w: f32,
+    pub font_ascent: f32,
+    pub font_descent: f32,
 }
 
 pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
@@ -131,24 +135,32 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         pane_focused: false,
         focus_attempts: 0u8,
         wheel_accum_y: 0.0f32,
+        font_measured: false,
+        font_cell_w: 8.4f32,
+        font_ascent: 12.0f32,
+        font_descent: 4.0f32,
     }
     ui
 }
 
 /// Monospace metrics fitted to the pane so the terminal grid fills the whole canvas:
 /// no outer padding and the sub-cell remainder is spread evenly across the columns/rows.
-fn rterm_metrics(w: f32, h: f32) -> ui.terminal.CellMetrics {
+fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
     let sw = if std.f32.is_finite(w) && w > 0.0f32 { w } else { 1100.0f32 }
     let sh = if std.f32.is_finite(h) && h > 0.0f32 { h } else { 689.0f32 }
-    let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / 8.4f32))
+    let base_w = if state.font_measured && state.font_cell_w > 1.0f32 { state.font_cell_w } else { 8.4f32 }
+    let ascent = if state.font_measured && state.font_ascent > 1.0f32 { state.font_ascent } else { 12.0f32 }
+    let descent = if state.font_measured && state.font_descent > 0.5f32 { state.font_descent } else { 4.0f32 }
+    let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / base_w))
     let cols = cols_f.to_u64().to_f32()
     // Keep row height on an integer point so adjacent row backgrounds meet with
-    // no antialiased seams; pick the integer height (16..20 pt) that leaves the
-    // smallest remainder at the bottom.
-    let best_h = 18.0f32
+    // no antialiased seams; pick the integer height near the font line box that
+    // leaves the smallest remainder at the bottom.
+    let min_h = std.num.max<u64>(16u64, std.f32.ceil(ascent + descent).to_u64())
+    let best_h = min_h.to_f32()
     let best_rem = sh
-    let cand = 16u64
-    while cand <= 20u64 {
+    let cand = min_h
+    while cand <= min_h + 8u64 {
         let cf = cand.to_f32()
         let rows_c = std.f32.trunc(sh / cf)
         let rem = sh - rows_c * cf
@@ -161,8 +173,8 @@ fn rterm_metrics(w: f32, h: f32) -> ui.terminal.CellMetrics {
     ui.terminal.CellMetrics {
         cell_w: sw / (cols + 0.001f32),
         cell_h: best_h,
-        ascent: best_h * 0.75f32,
-        descent: best_h * 0.25f32,
+        ascent,
+        descent,
         pad_x: 0.0f32,
         pad_y: 0.0f32,
     }
@@ -273,7 +285,7 @@ fn attach_place(
         .Some(rterm.driver.verbose_log_path(id, generation))
     }
     let launched = rterm.driver.launch(place, mut_route.clone(), verbose.clone())
-    let metrics = rterm_metrics(1100.0f32, 689.0f32)
+    let metrics = rterm_metrics(state, 1100.0f32, 689.0f32)
     // The runner window starts at 1100x720 logical points; the 31 pt chrome
     // sits above the terminal pane.
     let size = ui.terminal.CellMetrics.grid_for(metrics, 1100.0f32, 689.0f32)
@@ -358,7 +370,7 @@ priv fn pane_mods(shift: bool, alt: bool, ctrl: bool, super_key: bool) -> vt.Key
 }
 
 fn pane_cell(state: RtermUi, x: f32, y: f32) -> (u64, u64) {
-    let metrics = rterm_metrics(state.last_view_w, state.last_view_h)
+    let metrics = rterm_metrics(state, state.last_view_w, state.last_view_h)
     let size = ui.terminal.CellMetrics.grid_for(metrics, state.last_view_w, state.last_view_h)
     ui.terminal.CellMetrics.hit_cell(metrics, x, y, size)
 }
@@ -414,7 +426,7 @@ fn poll_live(mut state: RtermUi) -> bool needs {
         // Apply window resizes immediately instead of waiting out the pane's 50 ms
         // coalescing debounce, so live resize keeps the terminal reflowed every frame.
         let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
-        entry.pane.set_metrics(rterm_metrics(state.pending_width, state.pending_height), 13.0f32)
+        entry.pane.set_metrics(rterm_metrics(state, state.pending_width, state.pending_height), 13.0f32)
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.handle_input(
             ui.terminal.PaneInput.Resize {
@@ -1915,6 +1927,35 @@ pub fn run_ui(handle: u64) -> u8 needs {
                 return 2u8
             }
             opened = true
+            // Use the host's real monospace advance and line metrics so cursor,
+            // selection and cell positions line up with the rendered glyphs.
+            let host = r.window_handle(ui.app.MAIN)
+            if host != 0u64 {
+                let sample_w = ui.WindowHost.measure_text(
+                    host,
+                    b"MMMMMMMMMM",
+                    13.0f32,
+                    ui.FACE_MONO.to_u64(),
+                    b"",
+                )
+                let slots: [f32; 4] = [0.0; 4]
+                let got = ui.WindowHost.font_metrics(host, 13.0f32, ui.FACE_MONO.to_u64(), mut slots)
+                let state_box = std.hot.box_take<RtermUi>(handle)
+                if std.f32.is_finite(sample_w) && sample_w > 10.0f32 {
+                    state_box.font_cell_w = sample_w / 10.0f32
+                    state_box.font_measured = true
+                }
+                if got == 4u64 && std.f32.is_finite(slots[0u64]) && slots[0u64] > 1.0f32 {
+                    state_box.font_ascent = slots[0u64]
+                    state_box.font_descent = if std.f32.is_finite(slots[1u64]) && slots[1u64] > 0.5f32 { slots[1u64] } else { 4.0f32 }
+                    state_box.font_measured = true
+                }
+                if state_box.font_measured {
+                    state_box.last_view_w = -1.0f32
+                    state_box.last_view_h = -1.0f32
+                }
+                std.hot.box_put<RtermUi>(handle, move state_box)
+            }
             // Put keyboard focus into the terminal as soon as the window is laid out.
             let _ = r.send(mut state, ui.app.MAIN, Msg.FocusPane, on_runner)
             r.invalidate(ui.app.MAIN)
