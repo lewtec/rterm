@@ -86,7 +86,7 @@ pub enum Msg {
     PanePointerMove { x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
     PanePointerDown { button: u8, clicks: u32, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
     PanePointerUp { button: u8, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
-    PaneWheel { dy: f32, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    PaneWheel { dy: f32, dx: f32, precise: bool, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
     FocusPane,
     EditorUser(str),
     EditorHost(str),
@@ -152,6 +152,8 @@ pub struct RtermUi {
     pub resize_deadline_ns: u64,
     pub resize_committed_w: f32,
     pub resize_committed_h: f32,
+    pub resize_committed_cols: u64,
+    pub resize_committed_rows: u64,
     pub last_view_w: f32,
     pub last_view_h: f32,
     pub last_fs_poll_ns: u64,
@@ -195,6 +197,8 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         resize_deadline_ns: 0u64,
         resize_committed_w: 0.0f32,
         resize_committed_h: 0.0f32,
+        resize_committed_cols: 0u64,
+        resize_committed_rows: 0u64,
         last_view_w: 0.0f32,
         last_view_h: 0.0f32,
         last_fs_poll_ns: 0u64,
@@ -218,8 +222,8 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
 /// Monospace metrics fitted to the pane so the terminal grid fills the whole canvas:
 /// no outer padding and the sub-cell remainder is spread evenly across the columns/rows.
 fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
-    let _ = h
     let sw = if std.f32.is_finite(w) && w > 0.0f32 { w } else { 1100.0f32 }
+    let sh = if std.f32.is_finite(h) && h > 0.0f32 { h } else { 689.0f32 }
     let size_scale = if std.f32.is_finite(state.font_size_pt) && state.font_size_pt > 0.0f32 {
         state.font_size_pt / 13.0f32
     } else {
@@ -230,10 +234,14 @@ fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
     let descent = (if state.font_measured && state.font_descent > 0.5f32 { state.font_descent } else { 4.0f32 }) * size_scale
     let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / base_w))
     let cols = cols_f.to_u64().to_f32()
-    // Keep the cell close to the font's natural metrics. Searching for an
-    // integer height that divides the window can balloon rows to min_h + 8 and
-    // stretch block art/text vertically, so round the line box instead.
-    let cell_h = std.num.max<f32>(8.0f32, std.f32.ceil(ascent + descent))
+    // Keep the cell close to the font's natural line box while spreading the
+    // small vertical remainder across all rows (capped at one row's height) so
+    // no empty strip is left at the bottom. Rows are rounded up so the grid
+    // always covers the full pane height.
+    let natural_h = std.num.max<f32>(8.0f32, std.f32.ceil(ascent + descent))
+    let rows_f = std.num.max<f32>(1.0f32, std.f32.ceil(sh / natural_h))
+    let rows = rows_f.to_u64().to_f32()
+    let cell_h = sh / (rows + 0.001f32)
     ui.terminal.CellMetrics {
         cell_w: sw / (cols + 0.001f32),
         cell_h,
@@ -241,17 +249,6 @@ fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
         descent,
         pad_x: 0.0f32,
         pad_y: 0.0f32,
-    }
-}
-
-fn rterm_metrics_scaled(base: ui.terminal.CellMetrics, scale: f32) -> ui.terminal.CellMetrics {
-    ui.terminal.CellMetrics {
-        cell_w: base.cell_w * scale,
-        cell_h: base.cell_h * scale,
-        ascent: base.ascent * scale,
-        descent: base.descent * scale,
-        pad_x: base.pad_x * scale,
-        pad_y: base.pad_y * scale,
     }
 }
 
@@ -943,24 +940,38 @@ fn poll_entry(
     let changed = false
     if active && state.pending_resize {
         state.pending_resize = false
-        // While the window is moving, keep the old terminal grid/PTY intact and
-        // only shrink the rendered terminal canvas to fit. The real reflow and
-        // PTY resize happen once the resize settles.
-        let base_w = if state.resize_committed_w > 1.0f32 && state.resize_committed_h > 1.0f32 { state.resize_committed_w } else { state.pending_width }
-        let base_h = if state.resize_committed_w > 1.0f32 && state.resize_committed_h > 1.0f32 { state.resize_committed_h } else { state.pending_height }
+        // Keep the old terminal grid/PTY intact while the window moves, and
+        // stretch/shrink its cells to fill the terminal pane exactly. The top
+        // bar reflows normally; the real terminal reflow and PTY resize happen
+        // once the resize settles.
+        let has_committed = state.resize_committed_w > 1.0f32 && state.resize_committed_h > 1.0f32
+        let base_w = if has_committed { state.resize_committed_w } else { state.pending_width }
+        let base_h = if has_committed { state.resize_committed_h } else { state.pending_height }
         let base_metrics = rterm_metrics(state, base_w, base_h)
+        let base_grid = ui.terminal.CellMetrics.grid_for(base_metrics, base_w, base_h)
+        let old_cols = if state.resize_committed_cols > 0u64 { state.resize_committed_cols } else { base_grid.cols }
+        let old_rows = if state.resize_committed_rows > 0u64 { state.resize_committed_rows } else { base_grid.rows }
+        let old_cols_f = std.num.max<u64>(1u64, old_cols).to_f32()
+        let old_rows_f = std.num.max<u64>(1u64, old_rows).to_f32()
         let sx = state.pending_width / base_w
         let sy = state.pending_height / base_h
         let raw_scale = if sx < sy { sx } else { sy }
-        let clamped = if !std.f32.is_finite(raw_scale) || raw_scale < 0.1f32 {
+        let font_scale = if !std.f32.is_finite(raw_scale) || raw_scale < 0.1f32 {
             0.1f32
-        } else if raw_scale > 1.0f32 {
-            1.0f32
+        } else if raw_scale > 4.0f32 {
+            4.0f32
         } else {
             raw_scale
         }
-        let preview_metrics = rterm_metrics_scaled(base_metrics, clamped)
-        entry.pane.set_metrics(preview_metrics, state.font_size_pt * clamped)
+        let preview_metrics = ui.terminal.CellMetrics {
+            cell_w: state.pending_width / old_cols_f,
+            cell_h: state.pending_height / old_rows_f,
+            ascent: base_metrics.ascent * (state.pending_height / old_rows_f) / std.num.max<f32>(1.0f32, base_metrics.cell_h),
+            descent: base_metrics.descent * (state.pending_height / old_rows_f) / std.num.max<f32>(1.0f32, base_metrics.cell_h),
+            pad_x: 0.0f32,
+            pad_y: 0.0f32,
+        }
+        entry.pane.set_metrics(preview_metrics, state.font_size_pt * font_scale)
         entry.pane.flush_snapshot()
         state.resize_preview_active = true
         state.resize_deadline_ns = now_ns + RESIZE_SETTLE_NS
@@ -969,7 +980,9 @@ fn poll_entry(
     if active && state.resize_preview_active && now_ns >= state.resize_deadline_ns {
         state.resize_preview_active = false
         let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
-        entry.pane.set_metrics(rterm_metrics(state, state.pending_width, state.pending_height), state.font_size_pt)
+        let final_metrics = rterm_metrics(state, state.pending_width, state.pending_height)
+        let final_grid = ui.terminal.CellMetrics.grid_for(final_metrics, state.pending_width, state.pending_height)
+        entry.pane.set_metrics(final_metrics, state.font_size_pt)
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.handle_input(
             ui.terminal.PaneInput.Resize {
@@ -986,6 +999,8 @@ fn poll_entry(
         entry.pane.flush_snapshot()
         state.resize_committed_w = state.pending_width
         state.resize_committed_h = state.pending_height
+        state.resize_committed_cols = final_grid.cols
+        state.resize_committed_rows = final_grid.rows
         changed = true
     }
     std.bytes.Bytes.clear(mut state.rx)
@@ -1574,13 +1589,21 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                 now_ns,
             )
         },
-        .PaneWheel { dy, x, y, shift, alt, ctrl, super_key } => {
+        .PaneWheel { dy, dx: _, precise, x, y, shift, alt, ctrl, super_key } => {
             let now_ns = std.sys.Clock.now()
-            let cell_h = 18.0f32
-            let total = state.wheel_accum_y + dy / cell_h
-            let whole = std.f32.trunc(total)
-            state.wheel_accum_y = total - whole
-            let delta_lines = whole.to_i64()
+            let metrics = rterm_metrics(state, state.last_view_w, state.last_view_h)
+            let cell_h = if std.f32.is_finite(metrics.cell_h) && metrics.cell_h > 2.0f32 { metrics.cell_h } else { 16.0f32 }
+            let delta_lines = if precise {
+                let total = state.wheel_accum_y + (0.0f32 - dy) / cell_h
+                let whole = std.f32.trunc(total)
+                state.wheel_accum_y = total - whole
+                whole.to_i64()
+            } else if dy.abs() > 0.0001f32 {
+                state.wheel_accum_y = 0.0f32
+                if dy > 0.0f32 { -3i64 } else { 3i64 }
+            } else {
+                0i64
+            }
             if delta_lines != 0i64 {
                 let (col, row) = pane_cell(state, x, y)
                 dispatch_pane_input(
@@ -1782,8 +1805,10 @@ fn pane_input_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
             ctrl,
             super_key,
         }),
-        .Wheel { dy, .. } => .Send(Msg.PaneWheel {
+        .Wheel { dy, dx, precise } => .Send(Msg.PaneWheel {
             dy,
+            dx,
+            precise,
             x: e.x,
             y: e.y,
             shift,
