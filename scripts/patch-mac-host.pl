@@ -24,7 +24,8 @@ my $marker_v4 = "// rterm mac-host patch v4";
 my $marker_v5 = "// rterm mac-host patch v5";
 my $marker_v6 = "// rterm mac-host patch v6";
 my $marker_v7 = "// rterm mac-host patch v7";
-if (index($src, $marker_v7) >= 0) {
+my $marker_v8 = "// rterm mac-host patch v8";
+if (index($src, $marker_v8) >= 0) {
     exit 0;
 }
 
@@ -1158,6 +1159,139 @@ replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_frame call');
 OLDV7
         present_render(rs, quads, images, runs, text_bytes, clips, st.images)
 NEWV7
+
+# v8: honor WindowHost.font on the monospace slot via CTFontCreateWithName.
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 marker');
+// rterm mac-host patch v7: autorelease pools, resize, chords, icon pack images, layers and blur.
+OLDV8
+// rterm mac-host patch v8: resize, chords, icon pack images, layers, blur and custom mono font.
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 HostState font_buf');
+    pub events_len: u32,
+    pub render: u64,
+    pub images: [ImageSlot; 8],
+    pub events: [HostEvent; 8],
+}
+OLDV8
+    pub events_len: u32,
+    pub render: u64,
+    pub font_buf: u64,
+    pub images: [ImageSlot; 8],
+    pub events: [HostEvent; 8],
+}
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 RenderState fields');
+    pub cg_set_interp: u64 = 0u64
+    pub cg_color_create: u64 = 0u64
+OLDV8
+    pub cg_set_interp: u64 = 0u64
+    pub ct_font_name: u64 = 0u64
+    pub font_buf: u64 = 0u64
+    pub cg_color_create: u64 = 0u64
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 MacGfx font_create_name');
+    @indirect fn font_create_ui(fp: u64, kind: u32, size: f64, lang: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>>;
+OLDV8
+    @indirect fn font_create_ui(fp: u64, kind: u32, size: f64, lang: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>>;
+    @indirect fn font_create_name(fp: u64, name: std.ffi.Ptr<()>, size: f64, matrix: Option<std.ffi.Ptr<()>>) -> Option<std.ffi.Ptr<()>>;
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 create_render ct_font_name');
+    rs.cg_set_interp = dlsym_tok(lib_cg, std.ffi.cstr_static("CGContextSetInterpolationQuality"))
+OLDV8
+    rs.cg_set_interp = dlsym_tok(lib_cg, std.ffi.cstr_static("CGContextSetInterpolationQuality"))
+    rs.ct_font_name = dlsym_tok(lib_ct, std.ffi.cstr_static("CTFontCreateWithName"))
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 make_state font_buf');
+    let zero = HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let slot0 = ImageSlot { id: 0u64, data: 0u64, w: 0u64, h: 0u64 }
+    let init = HostState {
+OLDV8
+    let zero = HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let slot0 = ImageSlot { id: 0u64, data: 0u64, w: 0u64, h: 0u64 }
+    let font_buf = cmalloc(128u64)
+    if font_buf.raw() != 0u64 { font_buf.write_at(0u64, 0u8) }
+    let init = HostState {
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 HostState init font_buf');
+        events_len: 0u32
+        render: 0u64
+        images: [slot0, slot0, slot0, slot0, slot0, slot0, slot0, slot0]
+OLDV8
+        events_len: 0u32
+        render: 0u64
+        font_buf: font_buf.raw()
+        images: [slot0, slot0, slot0, slot0, slot0, slot0, slot0, slot0]
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 get_font custom family');
+fn get_font(rs: RenderState, size_milli: u16, face: u8) -> u64 needs { MacGfx } {
+    let pt = size_milli.to_f64() / 64.0
+    let pt = if !(pt > 0.0) || pt < 6.0 { 6.0 } else { pt }
+    let kind: u32 = if face == 4u8 || face == 6u8 { 1u32 } else if face == 2u8 || face == 3u8 { 3u32 } else { 2u32 }
+    opt_p(MacGfx.font_create_ui(rs.ct_font_ui, kind, pt, Option<std.ffi.Ptr<()>>.None))
+}
+OLDV8
+fn get_font(rs: RenderState, size_milli: u16, face: u8) -> u64 needs { MacGfx, std.Unsafe } {
+    let pt = size_milli.to_f64() / 64.0
+    let pt = if !(pt > 0.0) || pt < 6.0 { 6.0 } else { pt }
+    let mono = face == 4u8 || face == 6u8
+    if mono && rs.font_buf != 0u64 && rs.ct_font_name != 0u64 && rs.cf_str_bytes != 0u64 {
+        let n = 0u64
+        while n < 127u64 && p_at<u8>(rs.font_buf + n).read() != 0u8 {
+            n += 1u64
+        }
+        if n > 0u64 {
+            let str = opt_p(MacGfx.cf_str_bytes(rs.cf_str_bytes, Option<std.ffi.Ptr<()>>.None, p_at<u8>(rs.font_buf), std.ffi.CLong.from_i64(n.to_i64()), 0x08000100u32, 0u8))
+            if str != 0u64 {
+                let font = opt_p(MacGfx.font_create_name(rs.ct_font_name, pv(str), pt, Option<std.ffi.Ptr<()>>.None))
+                MacGfx.cf_release(rs.cf_release, pv(str))
+                if font != 0u64 { return font }
+            }
+        }
+    }
+    let kind: u32 = if face == 4u8 || face == 6u8 { 1u32 } else if face == 2u8 || face == 3u8 { 3u32 } else { 2u32 }
+    opt_p(MacGfx.font_create_ui(rs.ct_font_ui, kind, pt, Option<std.ffi.Ptr<()>>.None))
+}
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 present_frame font_buf');
+        let rs = read_render(st.render)
+        present_render(rs, quads, images, runs, text_bytes, clips, st.images)
+OLDV8
+        let rs = RenderState { font_buf: st.font_buf, ..read_render(st.render) }
+        present_render(rs, quads, images, runs, text_bytes, clips, st.images)
+NEWV8
+
+replace_once(<<'OLDV8', <<'NEWV8', 'v8 font binding');
+@c_fn("blood_ui_font")
+pub fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 { let _ = (host, face, spec, weight); 1u64 }
+OLDV8
+@c_fn("blood_ui_font")
+pub fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 {
+    let _ = (face, weight)
+    provide { std.Unsafe } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.font_buf == 0u64 { return 0u64 }
+        let buf: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(st.font_buf)
+        let n = if spec.len < 127u64 { spec.len } else { 127u64 }
+        let i = 0u64
+        while i < n {
+            buf.write_at(i, spec[i])
+            i += 1u64
+        }
+        buf.write_at(n, 0u8)
+        1u64
+    }
+}
+NEWV8
 
 replace_once(<<'OLDV7', <<'NEWV7', 'v7 image upload and release');
 @c_fn("blood_ui_image")

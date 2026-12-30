@@ -221,3 +221,24 @@ pub fn delete_icon_png_bytes() -> Vec<u8> {
     }
     out
 }
+
+/// Lucide arrow-left icon, 48x48 RGBA.
+pub fn back_icon_png_bytes() -> Vec<u8> {
+    let out: Vec<u8> = Vec.new<u8>()
+    let chunks: [str] = [
+        "89504e470d0a1a0a0000000d49484452000000300000003008060000005702f98700000006624b474400ff00ff00ffa0bda7930000016f494441546881ed98bd",
+        "4ec33014858f0313a40349baf1482c48501624bac1c203f0020c3c470beac4c22b250b493a34300599a5036af36b5fd717e97e6314f99e6f70726c4010044110",
+        "1c90afbf2ff3b24af3b24a3fcbaf0b5773948b458b6273a3955a0038de3e4a93283c77312ba05eb021bc5348055ac2d750c123e59cbf900914c5e6ba21fc8f06",
+        "e6c9d9c93bd59c5d48f6c036fc2bf6c3df4da3704931a30d6b019fe1014b01dfe1010b010ee10143012ee10103014ee1819102dcc2032304388607060a700d0f",
+        "0c10c8cbea19d04f8e7a5f179986ba9f46a71f5d2ff50bacab1a1a4774b946d1db62c9dbe8a1e917d07801f401a2ec9169a887be97866ee22badd41b76363180",
+        "7912850bc380248cf98cb29418fb2363276152255849989639361236759a8584ed81c6bb04c591d2ab04d5a1de9b045943f325415a313b2eb666aeee86c83b72",
+        "8bc4ffb91b8de3c94a697d0ba0a65ebb0927753a8e272ba8600620c3c056290882200826fc02cbdadd46e4566ac00000000049454e44ae426082",
+    ]
+    for chunk in chunks {
+        match try { std.text.from_hex(chunk)? } {
+            .Ok(bytes) => out.push_bytes(bytes.view_of()),
+            .Err(_) => (),
+        }
+    }
+    out
+}

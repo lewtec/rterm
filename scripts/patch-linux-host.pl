@@ -18,7 +18,8 @@ close $in;
 my $marker_v1 = "// rterm linux-host patch v1";
 my $marker_v2 = "// rterm linux-host patch v2";
 my $marker_v3 = "// rterm linux-host patch v3";
-if (index($src, $marker_v3) >= 0) {
+my $marker_v4 = "// rterm linux-host patch v4";
+if (index($src, $marker_v4) >= 0) {
     exit 0;
 }
 
@@ -423,6 +424,124 @@ const S_IMG_SLOTS: u64 = 4u64
 OLDV3
 const S_IMG_SLOTS: u64 = 8u64
 NEWV3
+
+# v4: honor WindowHost.font on the monospace slot for custom terminal fonts.
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 marker');
+// rterm linux-host patch v3: printable chords, layers, blur and image slots.
+OLDV4
+// rterm linux-host patch v4: printable chords, layers, blur, images and custom mono font.
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 HostState font_buf');
+    pub text_ext: std.ffi.MutPtr<f64>,
+    pub font_ext: std.ffi.MutPtr<f64>,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+OLDV4
+    pub text_ext: std.ffi.MutPtr<f64>,
+    pub font_ext: std.ffi.MutPtr<f64>,
+    pub font_buf: std.ffi.MutPtr<u8>,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 empty_host font_buf');
+        text_ext: std.ffi.MutPtr.null<f64>(),
+        font_ext: std.ffi.MutPtr.null<f64>(),
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+OLDV4
+        text_ext: std.ffi.MutPtr.null<f64>(),
+        font_ext: std.ffi.MutPtr.null<f64>(),
+        font_buf: std.ffi.MutPtr.null<u8>(),
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 release font_buf');
+    free_typed(st.font_ext)
+    free_typed(st.lookup_ks)
+OLDV4
+    free_typed(st.font_ext)
+    free_typed(st.font_buf)
+    free_typed(st.lookup_ks)
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 alloc font_buf');
+    st.font_ext = alloc_typed<f64>(8u64)
+    st.lookup_ks = alloc_typed<XWordCell>(1u64)
+OLDV4
+    st.font_ext = alloc_typed<f64>(8u64)
+    st.font_buf = alloc_bytes(128u64)
+    st.lookup_ks = alloc_typed<XWordCell>(1u64)
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 check font_buf');
+        || st.font_ext.is_null() || st.lookup_ks.is_null() || st.lookup_status.is_null() || st.proto_cell.is_null()
+    {
+        release_host_state(st)
+        let _ = LinuxSys.free(m)
+        return 0u64
+    }
+OLDV4
+        || st.font_ext.is_null() || st.font_buf.is_null() || st.lookup_ks.is_null() || st.lookup_status.is_null() || st.proto_cell.is_null()
+    {
+        release_host_state(st)
+        let _ = LinuxSys.free(m)
+        return 0u64
+    }
+    st.font_buf.write_at(0u64, 0u8)
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 CairoCall font_face pointer');
+    @indirect fn font_face(fp: u64, cr: std.ffi.MutPtr<()>, family: std.ffi.CStr, slant: i32, weight: i32);
+OLDV4
+    @indirect fn font_face(fp: u64, cr: std.ffi.MutPtr<()>, family: std.ffi.Ptr<u8>, slant: i32, weight: i32);
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 font_for custom family');
+fn font_for(host: u64, cr: std.ffi.MutPtr<()>, face: u8, size_pt: f64) needs { std.Unsafe, XCall, CairoCall } {
+    let mono = face == 4u8 || face == 6u8
+    let family = if mono { std.ffi.cstr_static("monospace") } else { std.ffi.cstr_static("sans") }
+    let bold = face == 1u8 || face == 2u8 || face == 3u8 || face == 6u8
+    CairoCall.font_face(fn_at(host, F_CFONT), cr, family, 0i32, if bold { 1i32 } else { 0i32 })
+    CairoCall.font_size(fn_at(host, F_CFONTSIZE), cr, size_pt)
+}
+OLDV4
+fn font_for(host: u64, cr: std.ffi.MutPtr<()>, face: u8, size_pt: f64) needs { std.Unsafe, XCall, CairoCall } {
+    let mono = face == 4u8 || face == 6u8
+    let cur = st_read(host)
+    let family: std.ffi.Ptr<u8> = if mono && !cur.font_buf.is_null() && cur.font_buf.read() != 0u8 {
+        std.ffi.Ptr.as_const(cur.font_buf)
+    } else if mono {
+        std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(std.ffi.cstr_static("monospace")))
+    } else {
+        std.ffi.Ptr.from_raw<u8>(std.ffi.CStr.as_ptr(std.ffi.cstr_static("sans")))
+    }
+    let bold = face == 1u8 || face == 2u8 || face == 3u8 || face == 6u8
+    CairoCall.font_face(fn_at(host, F_CFONT), cr, family, 0i32, if bold { 1i32 } else { 0i32 })
+    CairoCall.font_size(fn_at(host, F_CFONTSIZE), cr, size_pt)
+}
+NEWV4
+
+replace_once(<<'OLDV4', <<'NEWV4', 'v4 font binding');
+@c_fn("blood_ui_font")
+pub fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 { let _ = (host, face, spec, weight); 1u64 }
+OLDV4
+@c_fn("blood_ui_font")
+pub fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 {
+    let _ = (face, weight)
+    provide { std.Unsafe } {
+        if host == 0u64 { return 0u64 }
+        let st = st_read(host)
+        if st.font_buf.is_null() { return 0u64 }
+        let n = if spec.len < 127u64 { spec.len } else { 127u64 }
+        let i = 0u64
+        while i < n {
+            st.font_buf.write_at(i, spec[i])
+            i += 1u64
+        }
+        st.font_buf.write_at(n, 0u8)
+        1u64
+    }
+}
+NEWV4
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";
 print {$out} $src;

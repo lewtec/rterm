@@ -38,12 +38,16 @@ pub enum Msg {
     CloseNotice,
     OpenSettings,
     CloseSettings,
+    OverlayBack,
     SettingsTab(u8),
     SettingsEditPlace(u64),
     SettingsDeletePlace(u64),
     SettingsDragStart(u64),
     SettingsDragMove { dy: f32, row_h: f32 },
     SettingsDragEnd,
+    FontStep(i64),
+    FontReset,
+    FontFamily(str),
     TabMenuOpen { index: u64, x: f32, y: f32 },
     TabMenuClose,
     TabMenuAction { index: u64, action: u8 },
@@ -82,11 +86,10 @@ pub enum Msg {
     NewSessionCancel,
 }
 
-/// The single active modal layer. The main terminal stays mounted underneath
-/// on the base layer; this model decides which overlay layer renders on top.
+/// One screen in the modal navigation stack. The main terminal stays mounted
+/// underneath on the base layer; the stack's top entry renders as the overlay.
 @derive(Eq, Copy)
 pub enum Overlay {
-    None,
     Settings,
     Routes,
     NewSession,
@@ -110,10 +113,13 @@ pub struct RtermUi {
     pub parked: Vec<LivePane>,
     pub rx: std.bytes.Bytes,
     pub notice: Option<str>,
-    pub overlay: Overlay,
+    pub overlay_stack: Vec<Overlay>,
     pub settings_tab: u8,
     pub settings_drag_id: Option<std.Uuid>,
     pub settings_drag_start: Option<u64>,
+    pub host: u64,
+    pub font_size_pt: f32,
+    pub font_family: str,
     pub new_session_backend: rterm.Backend,
     pub new_session_name: str,
     pub new_route_host: str,
@@ -136,6 +142,7 @@ pub struct RtermUi {
     pub icon_image: ui.ImageId,
     pub edit_icon_image: ui.ImageId,
     pub delete_icon_image: ui.ImageId,
+    pub back_icon_image: ui.ImageId,
 }
 
 pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
@@ -145,10 +152,13 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         parked: Vec.new<LivePane>(),
         rx: std.bytes.Bytes.with_capacity(65536u64),
         notice: .None,
-        overlay: .None,
+        overlay_stack: Vec.new<Overlay>(),
         settings_tab: 0u8,
         settings_drag_id: .None,
         settings_drag_start: .None,
+        host: 0u64,
+        font_size_pt: 13.0f32,
+        font_family: "",
         new_session_backend: rterm.Backend.Tmux,
         new_session_name: "",
         new_route_host: "",
@@ -171,6 +181,7 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         icon_image: ui.ImageId.none(),
         edit_icon_image: ui.ImageId.none(),
         delete_icon_image: ui.ImageId.none(),
+        back_icon_image: ui.ImageId.none(),
     }
     ui
 }
@@ -180,15 +191,20 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
 fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
     let sw = if std.f32.is_finite(w) && w > 0.0f32 { w } else { 1100.0f32 }
     let sh = if std.f32.is_finite(h) && h > 0.0f32 { h } else { 689.0f32 }
-    let base_w = if state.font_measured && state.font_cell_w > 1.0f32 { state.font_cell_w } else { 8.4f32 }
-    let ascent = if state.font_measured && state.font_ascent > 1.0f32 { state.font_ascent } else { 12.0f32 }
-    let descent = if state.font_measured && state.font_descent > 0.5f32 { state.font_descent } else { 4.0f32 }
+    let size_scale = if std.f32.is_finite(state.font_size_pt) && state.font_size_pt > 0.0f32 {
+        state.font_size_pt / 13.0f32
+    } else {
+        1.0f32
+    }
+    let base_w = (if state.font_measured && state.font_cell_w > 1.0f32 { state.font_cell_w } else { 8.4f32 }) * size_scale
+    let ascent = (if state.font_measured && state.font_ascent > 1.0f32 { state.font_ascent } else { 12.0f32 }) * size_scale
+    let descent = (if state.font_measured && state.font_descent > 0.5f32 { state.font_descent } else { 4.0f32 }) * size_scale
     let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / base_w))
     let cols = cols_f.to_u64().to_f32()
     // Keep row height on an integer point so adjacent row backgrounds meet with
     // no antialiased seams; pick the integer height near the font line box that
     // leaves the smallest remainder at the bottom.
-    let min_h = std.num.max<u64>(16u64, std.f32.ceil(ascent + descent).to_u64())
+    let min_h = std.num.max<u64>(8u64, std.f32.ceil(ascent + descent).to_u64())
     let best_h = min_h.to_f32()
     let best_rem = sh
     let cand = min_h
@@ -217,10 +233,147 @@ fn pane_focus_id() -> ui.Id {
 }
 
 fn overlay_is_none(state: RtermUi) -> bool {
-    match state.overlay {
-        .None => true,
-        _ => false,
+    state.overlay_stack.len() == 0u64
+}
+
+fn overlay_top(state: RtermUi) -> Option<Overlay> {
+    let depth = state.overlay_stack.len()
+    if depth == 0u64 {
+        .None
+    } else {
+        .Some(state.overlay_stack[depth - 1u64])
     }
+}
+
+fn push_overlay(mut state: RtermUi, overlay: Overlay) {
+    if state.overlay_stack.len() >= 8u64 {
+        return
+    }
+    state.overlay_stack.push(overlay)
+}
+
+fn drop_top_overlay(mut state: RtermUi) -> Option<Overlay> {
+    let depth = state.overlay_stack.len()
+    if depth == 0u64 {
+        return .None
+    }
+    let top = state.overlay_stack[depth - 1u64]
+    state.overlay_stack.truncate(depth - 1u64)
+    .Some(top)
+}
+
+fn pop_overlay_cleanup(mut state: RtermUi) {
+    match drop_top_overlay(mut state) {
+        .Some(overlay) => {
+            match overlay {
+                .Editor => {
+                    state.store.editor = .None
+                    state.new_route_host = ""
+                },
+                .NewSession => {
+                    state.new_session_name = ""
+                },
+                .Settings => {
+                    state.settings_drag_id = .None
+                    state.settings_drag_start = .None
+                },
+                _ => (),
+            }
+            if overlay_is_none(state) {
+                resume_pane_page(mut state)
+            }
+        },
+        .None => (),
+    }
+}
+
+fn clear_overlays(mut state: RtermUi) {
+    if !overlay_is_none(state) {
+        state.overlay_stack.clear()
+        state.settings_drag_id = .None
+        state.settings_drag_start = .None
+        state.store.editor = .None
+        state.new_session_name = ""
+        resume_pane_page(mut state)
+    }
+}
+
+fn settings_file_path() -> str needs { std.sys.Env } {
+    rterm.paths.join(rterm.paths.places_directory(), "settings.toml")
+}
+
+fn load_font_settings(mut state: RtermUi) needs { std.sys.Fs, std.sys.Env } {
+    let path = settings_file_path()
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    for line in text.lines() {
+        let trimmed = std.text.trim(line)
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let eq = trimmed.len
+        let i = 0u64
+        while i < trimmed.len {
+            if trimmed.byte(i) == 61u8 {
+                eq = i
+                break
+            }
+            i += 1u64
+        }
+        if eq >= trimmed.len { continue }
+        let key = std.text.trim(trimmed[0u64..eq])
+        let value = std.text.trim(trimmed[eq + 1u64..trimmed.len])
+        if key == "font_size_pt" {
+            match try { std.num.parse_f32(value)? } {
+                .Ok(size) => if std.f32.is_finite(size) && size >= 8.0f32 && size <= 32.0f32 {
+                    state.font_size_pt = size
+                },
+                .Err(_) => (),
+            }
+        } else if key == "font_family" {
+            state.font_family = value.clone()
+        }
+    }
+}
+
+fn save_font_settings(state: RtermUi) needs { std.sys.Fs, std.sys.Env } {
+    let directory = rterm.paths.places_directory()
+    match try { std.sys.Fs.make_dir_all(directory)? } {
+        .Ok(()) => (),
+        .Err(_) => return,
+    }
+    let path = settings_file_path()
+    let size = state.font_size_pt.to_i64()
+    let text = "version = 1\nfont_size_pt = ${size}\nfont_family = ${state.font_family}\n"
+    let _ = try { std.sys.write_text(path, text)? }
+}
+
+fn apply_font_family(mut state: RtermUi) needs { ui.WindowHost } {
+    if state.host == 0u64 { return }
+    let family = std.text.trim(state.font_family)
+    let family_vec = std.bytes.of_str(family)
+    let family_bytes = family_vec.view_of()
+    let _ = ui.WindowHost.font(state.host, ui.FACE_MONO.to_u64(), family_bytes, 0u64)
+    let sample_w = ui.WindowHost.measure_text(
+        state.host,
+        b"MMMMMMMMMM",
+        13.0f32,
+        ui.FACE_MONO.to_u64(),
+        family_bytes,
+    )
+    let slots: [f32; 4] = [0.0; 4]
+    let got = ui.WindowHost.font_metrics(state.host, 13.0f32, ui.FACE_MONO.to_u64(), mut slots)
+    if std.f32.is_finite(sample_w) && sample_w > 10.0f32 {
+        state.font_cell_w = sample_w / 10.0f32
+        state.font_measured = true
+    }
+    if got == 4u64 && std.f32.is_finite(slots[0u64]) && slots[0u64] > 1.0f32 {
+        state.font_ascent = slots[0u64]
+        state.font_descent = if std.f32.is_finite(slots[1u64]) && slots[1u64] > 0.5f32 { slots[1u64] } else { 4.0f32 }
+        state.font_measured = true
+    }
+    state.last_view_w = -1.0f32
+    state.last_view_h = -1.0f32
 }
 
 fn pane_can_focus(state: RtermUi) -> bool {
@@ -359,7 +512,7 @@ fn begin_edit_place(mut state: RtermUi, index: u64) {
     state.store.begin_edit(place)
     state.new_route_host = ""
     state.new_route_kind = rterm.route.RouteKind.Direct
-    state.overlay = .Editor
+    push_overlay(mut state, .Editor)
 }
 
 fn begin_new_session_for(mut state: RtermUi, index: u64) needs {
@@ -376,7 +529,7 @@ fn begin_new_session_for(mut state: RtermUi, index: u64) needs {
         state.store.select_place_at(index)
         ensure_selected_live(mut state, .None)
     }
-    state.overlay = .NewSession
+    push_overlay(mut state, .NewSession)
     state.new_session_backend = rterm.Backend.Tmux
     state.new_session_name = ""
 }
@@ -538,7 +691,7 @@ fn attach_place(
     let rows = size.rows
     let cols = size.cols
     let pane = ui.terminal.PaneState.new(rows, cols, .Dark)
-    pane.set_metrics(metrics, 13.0)
+    pane.set_metrics(metrics, state.font_size_pt)
     let unset: Vec<str> = Vec.new()
     for pair in std.sys.Env.vars() {
         if pair.0.starts_with("HERDR_") {
@@ -663,7 +816,7 @@ fn poll_entry(
         // Apply window resizes immediately instead of waiting out the pane's 50 ms
         // coalescing debounce, so live resize keeps the terminal reflowed every frame.
         let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
-        entry.pane.set_metrics(rterm_metrics(state, state.pending_width, state.pending_height), 13.0f32)
+        entry.pane.set_metrics(rterm_metrics(state, state.pending_width, state.pending_height), state.font_size_pt)
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.handle_input(
             ui.terminal.PaneInput.Resize {
@@ -832,6 +985,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
+    ui.WindowHost,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
@@ -845,23 +999,20 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.last_fs_poll_ns = std.sys.Clock.now()
         },
         .Select(index) => {
-            let had_overlay = !overlay_is_none(state)
-            state.overlay = .None
+            clear_overlays(mut state)
             state.store.select_place_at(index)
             ensure_selected_live(mut state, .None)
-            if had_overlay { resume_pane_page(mut state) }
         },
         .AddPlace => {
-            state.overlay = .Editor
+            push_overlay(mut state, .Editor)
             state.store.begin_add()
             state.new_route_host = ""
             state.new_route_kind = rterm.route.RouteKind.Direct
         },
         .EditSelected => {
-            state.overlay = .None
             match state.store.selected_place() {
                 .Some(place) => {
-                    state.overlay = .Editor
+                    push_overlay(mut state, .Editor)
                     state.store.begin_edit(place)
                     state.new_route_host = ""
                     state.new_route_kind = rterm.route.RouteKind.Direct
@@ -870,7 +1021,9 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             }
         },
         .DeleteSelected => {
-            state.overlay = .None
+            if match overlay_top(state) { .Some(.Editor) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            }
             match state.store.selected_id {
                 .Some(id) => {
                     close_live_id(mut state, id)
@@ -879,7 +1032,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                 },
                 .None => (),
             }
-            resume_pane_page(mut state)
+            if overlay_is_none(state) { resume_pane_page(mut state) }
         },
         .MoveSelected(delta) => {
             match state.store.selected_id {
@@ -915,7 +1068,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         .Sleep => {
             drop_all_live(mut state)
             state.store.drop_all_connections()
-            state.overlay = .None
+            clear_overlays(mut state)
         },
         .RevealCatalog => {
             state.store.reveal_catalog()
@@ -929,19 +1082,16 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.notice = state.store.catalog_error.clone()
         },
         .ToggleRoutes => {
-            match state.overlay {
-                .Routes => {
-                    state.overlay = .None
-                    resume_pane_page(mut state)
-                },
-                _ => state.overlay = .Routes,
+            match overlay_top(state) {
+                .Some(.Routes) => pop_overlay_cleanup(mut state),
+                _ => push_overlay(mut state, .Routes),
             }
         },
         .UseRoute(index) => {
             if state.store.selected_place() is .Some(selected) {
                 if index < selected.routes.len() {
                     let route = selected.routes[index].clone()
-                    state.overlay = .None
+                    clear_overlays(mut state)
                     state.store.select(selected.id)
                     ensure_selected_live(mut state, .Some(route))
                     resume_pane_page(mut state)
@@ -953,13 +1103,52 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.store.catalog_error = .None
         },
         .OpenSettings => {
-            state.overlay = .Settings
-            state.settings_tab = 0u8
+            match overlay_top(state) {
+                .Some(.Settings) => (),
+                _ => {
+                    push_overlay(mut state, .Settings)
+                    state.settings_tab = 0u8
+                },
+            }
         },
         .CloseSettings => {
-            if !overlay_is_none(state) {
-                state.overlay = .None
-                resume_pane_page(mut state)
+            match overlay_top(state) {
+                .Some(.Settings) => pop_overlay_cleanup(mut state),
+                _ => (),
+            }
+        },
+        .OverlayBack => {
+            pop_overlay_cleanup(mut state)
+        },
+        .FontStep(delta) => {
+            let next = state.font_size_pt + delta.to_f32()
+            let clamped = if next < 8.0f32 {
+                8.0f32
+            } else if next > 32.0f32 {
+                32.0f32
+            } else {
+                next
+            }
+            if clamped != state.font_size_pt {
+                state.font_size_pt = clamped
+                state.last_view_w = -1.0f32
+                state.last_view_h = -1.0f32
+                save_font_settings(state)
+            }
+        },
+        .FontReset => {
+            state.font_size_pt = 13.0f32
+            state.font_family = ""
+            apply_font_family(mut state)
+            state.last_view_w = -1.0f32
+            state.last_view_h = -1.0f32
+            save_font_settings(state)
+        },
+        .FontFamily(text) => {
+            if text != state.font_family {
+                state.font_family = text
+                apply_font_family(mut state)
+                save_font_settings(state)
             }
         },
         .SettingsTab(tab) => {
@@ -1031,29 +1220,31 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         },
         .TabMenuOpen { index, x, y } => {
             if index < state.store.places.len() {
-                state.overlay = .TabMenu { index, x, y }
+                push_overlay(mut state, .TabMenu { index, x, y })
             }
         },
         .TabMenuClose => {
-            if !overlay_is_none(state) {
-                state.overlay = .None
-                resume_pane_page(mut state)
+            match overlay_top(state) {
+                .Some(.TabMenu { .. }) => pop_overlay_cleanup(mut state),
+                _ => (),
             }
         },
         .TabMenuAction { index, action } => {
-            state.overlay = .None
+            if match overlay_top(state) { .Some(.TabMenu { .. }) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            }
             if index < state.store.places.len() {
                 if action == 1u8 {
                     state.store.select_place_at(index)
                     state.store.reconnect_selected()
                     ensure_selected_live(mut state, .None)
-                    resume_pane_page(mut state)
+                    if overlay_is_none(state) { resume_pane_page(mut state) }
                 } else if action == 2u8 {
                     begin_new_session_for(mut state, index)
                 } else if action == 3u8 {
                     state.store.select_place_at(index)
                     ensure_selected_live(mut state, .None)
-                    state.overlay = .Routes
+                    push_overlay(mut state, .Routes)
                 } else if action == 4u8 {
                     begin_edit_place(mut state, index)
                 } else if action == 5u8 {
@@ -1061,11 +1252,11 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                     close_live_id(mut state, id)
                     state.store.delete(id)
                     ensure_selected_live(mut state, .None)
-                    resume_pane_page(mut state)
-                } else {
+                    if overlay_is_none(state) { resume_pane_page(mut state) }
+                } else if overlay_is_none(state) {
                     resume_pane_page(mut state)
                 }
-            } else {
+            } else if overlay_is_none(state) {
                 resume_pane_page(mut state)
             }
         },
@@ -1256,17 +1447,23 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         },
         .EditorSave => {
             state.store.save_editor()
-            state.overlay = .None
+            if match overlay_top(state) { .Some(.Editor) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            }
             ensure_selected_live(mut state, .None)
-            resume_pane_page(mut state)
+            if overlay_is_none(state) { resume_pane_page(mut state) }
         },
         .EditorCancel => {
             state.store.editor = .None
-            state.overlay = .None
-            resume_pane_page(mut state)
+            if match overlay_top(state) { .Some(.Editor) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            } else {
+                state.new_route_host = ""
+            }
+            if overlay_is_none(state) { resume_pane_page(mut state) }
         },
         .NewSessionOpen => {
-            state.overlay = .NewSession
+            push_overlay(mut state, .NewSession)
             state.new_session_backend = rterm.Backend.Tmux
             state.new_session_name = ""
         },
@@ -1277,25 +1474,33 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.new_session_name = std.text.trim(text).clone()
         },
         .NewSessionSave => {
-            state.overlay = .None
+            if match overlay_top(state) { .Some(.NewSession) => true, _ => false } {
+                let _ = drop_top_overlay(mut state)
+            }
+            let name = state.new_session_name.clone()
+            state.new_session_name = ""
             match state.store.selected_id {
                 .Some(source) => {
                     let id = state.store.add_session(
                         source,
                         state.new_session_backend,
-                        state.new_session_name.clone(),
+                        name,
                     )
-                    state.new_session_name = ""
                     let _ = id
                     ensure_selected_live(mut state, .None)
                 },
                 .None => (),
             }
-            resume_pane_page(mut state)
+            if overlay_is_none(state) { resume_pane_page(mut state) }
         },
         .NewSessionCancel => {
-            state.overlay = .None
-            resume_pane_page(mut state)
+            match overlay_top(state) {
+                .Some(.NewSession) => pop_overlay_cleanup(mut state),
+                _ => {
+                    state.new_session_name = ""
+                    if overlay_is_none(state) { resume_pane_page(mut state) }
+                },
+            }
         },
     }
 }
@@ -1393,6 +1598,9 @@ fn pane_input_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
                         if (is_digit || ch == 44u32) && !shift && (e.mods.cmd || e.mods.ctrl) {
                             return .Pass
                         }
+                        if (ch == 61u32 || ch == 43u32 || ch == 45u32) && (e.mods.cmd || e.mods.ctrl) {
+                            return .Pass
+                        }
                         if e.mods.cmd && !e.mods.ctrl {
                             if !shift && (ch == 110u32 || ch == 114u32) { return .Pass }
                             if shift && ch == 110u32 { return .Pass }
@@ -1442,6 +1650,8 @@ fn title_of(place: rterm.place.Place) -> str {
 const HEADER_H: f32 = 30.0
 const HEADER_LINE_H: f32 = 1.0
 const BANNER_H: f32 = 28.0
+const MODAL_W: f32 = 680.0
+const MODAL_H: f32 = 540.0
 
 fn c_bg() -> ui.Color { ui.Color.from_rgb(0x0F1115u32, 1.0) }
 fn c_panel() -> ui.Color { ui.Color.from_rgb(0x181A20u32, 1.0) }
@@ -1922,6 +2132,13 @@ fn draw_main(mut state: RtermUi, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.Reconnect)
     v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings)
     v.key(.Char { ch: 44u32 }, ui.Mods { ctrl: true }, Msg.OpenSettings)
+    v.key(.Char { ch: 61u32 }, ui.Mods { ctrl: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 61u32 }, ui.Mods { ctrl: true, shift: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 43u32 }, ui.Mods { ctrl: true, shift: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 61u32 }, ui.Mods { cmd: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 43u32 }, ui.Mods { cmd: true, shift: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 45u32 }, ui.Mods { ctrl: true }, Msg.FontStep(-1i64))
+    v.key(.Char { ch: 45u32 }, ui.Mods { cmd: true }, Msg.FontStep(-1i64))
     v.col("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         draw_header(state, mut v)
         draw_banner(state, mut v)
@@ -2001,20 +2218,44 @@ fn overlay_backdrop(mut v: ui.View<Msg>, key: str, move on_click: Option<Msg>) {
     v.decorative()
 }
 
+fn overlay_back_button(mut v: ui.View<Msg>, key: str, image: ui.ImageId, label: str, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06))
+        pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.10))
+        radius: 6.0
+        focus_for: id
+    })
+    v.row(key, ui.Box {
+        style: st
+        w: .Fixed { pt: 26.0 }
+        h: .Fixed { pt: 26.0 }
+        align: .Center
+        justify: .Center
+    }, |mut v| {
+        draw_packed_icon(mut v, "icon", image, 14.0)
+    })
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
 fn modal_sheet(
+    state: RtermUi,
     mut v: ui.View<Msg>,
     key: str,
-    width: f32,
     title: str,
     subtitle: str,
     move close: Msg,
     body: |mut ui.View<Msg>| -> (),
 ) {
     let scrim_st = overlay_scrim_style(mut v, 0.34f32, 0.90f32)
+    let show_back = state.overlay_stack.len() > 1u64
     v.stack(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        overlay_backdrop(mut v, "sheet_backdrop", .Some(Msg.OverlayBack))
         v.col("sheet_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
             let panel_st = overlay_panel_style(mut v, 12.0f32, ui.Insets.all(16.0))
-            v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, h: .Hug, gap: 10.0 }, |mut v| {
+            v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: MODAL_W }, h: .Fixed { pt: MODAL_H }, gap: 10.0 }, |mut v| {
                 v.key(.Escape, ui.Mods {}, move close)
                 if !title.is_empty() || !subtitle.is_empty() {
                     let title_st = v.style(ui.Style {
@@ -2025,13 +2266,18 @@ fn modal_sheet(
                         font: ui.Font.sized(12.0, ui.FACE_REGULAR)
                         color: .Some(c_muted())
                     })
-                    v.col("sheet_head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                        if !title.is_empty() {
-                            v.text("sheet_title", title, title_st)
+                    v.row("sheet_head_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        if show_back {
+                            overlay_back_button(mut v, "sheet_back", state.back_icon_image, "Back", Msg.OverlayBack)
                         }
-                        if !subtitle.is_empty() {
-                            v.text("sheet_subtitle", subtitle, sub_st)
-                        }
+                        v.col("sheet_head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                            if !title.is_empty() {
+                                v.text("sheet_title", title, title_st)
+                            }
+                            if !subtitle.is_empty() {
+                                v.text("sheet_subtitle", subtitle, sub_st)
+                            }
+                        })
                     })
                 }
                 body(mut v)
@@ -2088,7 +2334,7 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
         rterm.Backend.Screen => if editor.session.is_empty() { "screen needs a session name." } else { "" }
     }
     let save_disabled = !issue.is_empty()
-    modal_sheet(mut v, "editor_modal", 640.0, title, subtitle, Msg.EditorCancel, |mut v| {
+    modal_sheet(state, mut v, "editor_modal", title, subtitle, Msg.EditorCancel, |mut v| {
         v.row("edit_row_top", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
             v.col("edit_col_user", ui.Box { w: .Fill, h: .Hug }, |mut v| {
                 draw_field(mut v, "e_user", "User", "empty uses your login", editor.user, { move s => Msg.EditorUser(move s) })
@@ -2157,6 +2403,7 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
         if save_disabled {
             v.text("edit_issue", issue, warn_st)
         }
+        v.space()
         v.row("editor_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
             if !is_new {
                 icon_action_button(mut v, "editor_delete", "Delete place", state.delete_icon_image, true, false, 32.0, 16.0, Msg.DeleteSelected)
@@ -2189,7 +2436,7 @@ fn draw_new_session(state: RtermUi, mut v: ui.View<Msg>) {
     let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
     let needs_name = state.new_session_backend != rterm.Backend.Herdr
     let missing_name = needs_name && state.new_session_name.is_empty()
-    modal_sheet(mut v, "new_session_modal", 440.0, "New session", subtitle, Msg.NewSessionCancel, |mut v| {
+    modal_sheet(state, mut v, "new_session_modal", "New session", subtitle, Msg.NewSessionCancel, |mut v| {
         v.col("ns_backend_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
             v.text("ns_backend_label", "Backend", hint_st)
             ui.kit.segments(mut v, "ns_backend", ["Herdr", "tmux", "screen"], backend_index(state.new_session_backend), 260.0, .Dark, { i => Msg.NewSessionBackend(backend_at(i)) })
@@ -2201,6 +2448,7 @@ fn draw_new_session(state: RtermUi, mut v: ui.View<Msg>) {
                 v.text("ns_issue", "Enter a session name to continue.", warn_st)
             }
         }
+        v.space()
         v.row("new_session_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
             v.space()
             ui.kit.button(mut v, "ns_cancel", "Cancel", ghost_sm, .Dark, Msg.NewSessionCancel)
@@ -2228,7 +2476,7 @@ fn draw_routes(state: RtermUi, mut v: ui.View<Msg>) {
     })
     let secondary_sm = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 7.0 }
     let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
-    modal_sheet(mut v, "routes_modal", 560.0, "Routes", subtitle, Msg.ToggleRoutes, |mut v| {
+    modal_sheet(state, mut v, "routes_modal", "Routes", subtitle, Msg.ToggleRoutes, |mut v| {
         let count = place.routes.len()
         if count == 0u64 {
             v.text("routes_none", "No saved routes (local place).", hint_st)
@@ -2262,6 +2510,7 @@ fn draw_routes(state: RtermUi, mut v: ui.View<Msg>) {
                 ui.kit.button(mut v, "use_route_$index", "Use route", secondary_sm, .Dark, Msg.UseRoute(index))
             })
         }
+        v.space()
         v.row("routes_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
             v.space()
             ui.kit.button(mut v, "routes_close", "Close", ghost_sm, .Dark, Msg.ToggleRoutes)
@@ -2318,52 +2567,109 @@ fn draw_settings_sessions(state: RtermUi, mut v: ui.View<Msg>) {
         v.text("settings_sessions_empty", "No sessions yet. Use + Add session to create one.", hint_st)
         return
     }
-    for index in 0u64..count {
-        let place = state.store.places[index]
-        let selected = state.store.selected_id == .Some(place.id)
-        let dragging = match state.settings_drag_id {
-            .Some(id) => id == place.id,
-            .None => false,
-        }
-        let row_st = v.style(ui.Style {
-            bg: .Some(if dragging {
-                ui.Color.from_rgb(0x243A5Eu32, 1.0)
-            } else if selected {
-                ui.Color.from_rgb(0x1B2B47u32, 1.0)
-            } else {
-                c_input()
-            })
-            border_w: 1.0
-            border: .Some(if dragging || selected { c_accent() } else { c_border() })
-            radius: 8.0
-            pad: ui.Insets.xy(8.0, 6.0)
-        })
-        v.row("settings_row_${place.id.text()}", ui.Box {
-            style: row_st
-            w: .Fill
-            h: .Hug
-            gap: 8.0
-            align: .Center
-        }, |mut v| {
-            v.text_box("settings_num_$index", "${index + 1u64}", .Fixed { pt: 22.0 }, .Hug, num_st)
-            v.col("settings_info_$index", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
-                v.text_box("settings_label_$index", title_of(place), .Fill, .Hug, label_st)
-                v.text_box("settings_meta_$index", session_meta(place), .Fill, .Hug, meta_st)
-            })
-            icon_action_button(mut v, "settings_edit_$index", "Edit session", state.edit_icon_image, false, false, 26.0, 14.0, Msg.SettingsEditPlace(index))
-            icon_action_button(mut v, "settings_delete_$index", "Delete session", state.delete_icon_image, true, false, 26.0, 14.0, Msg.SettingsDeletePlace(index))
-        })
-        v.on_click(Msg.Select(index))
-        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
-            match ev.kind {
-                .Start => .Some(Msg.SettingsDragStart(index)),
-                .Move => .Some(Msg.SettingsDragMove { dy: ev.dy, row_h: ev.rect.h }),
-                .End => .Some(Msg.SettingsDragEnd),
-                .Cancel => .Some(Msg.SettingsDragEnd),
+    let scroll_st = v.style(ui.Style { clip_children: true })
+    v.scroll("settings_sessions_scroll", ui.Box { style: scroll_st, w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+        for index in 0u64..count {
+            let place = state.store.places[index]
+            let selected = state.store.selected_id == .Some(place.id)
+            let dragging = match state.settings_drag_id {
+                .Some(id) => id == place.id,
+                .None => false,
             }
+            let row_st = v.style(ui.Style {
+                bg: .Some(if dragging {
+                    ui.Color.from_rgb(0x243A5Eu32, 1.0)
+                } else if selected {
+                    ui.Color.from_rgb(0x1B2B47u32, 1.0)
+                } else {
+                    c_input()
+                })
+                border_w: 1.0
+                border: .Some(if dragging || selected { c_accent() } else { c_border() })
+                radius: 8.0
+                pad: ui.Insets.xy(8.0, 6.0)
+            })
+            v.row("settings_row_${place.id.text()}", ui.Box {
+                style: row_st
+                w: .Fill
+                h: .Hug
+                gap: 8.0
+                align: .Center
+            }, |mut v| {
+                v.text_box("settings_num_$index", "${index + 1u64}", .Fixed { pt: 22.0 }, .Hug, num_st)
+                v.col("settings_info_$index", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                    v.text_box("settings_label_$index", title_of(place), .Fill, .Hug, label_st)
+                    v.text_box("settings_meta_$index", session_meta(place), .Fill, .Hug, meta_st)
+                })
+                icon_action_button(mut v, "settings_edit_$index", "Edit session", state.edit_icon_image, false, false, 26.0, 14.0, Msg.SettingsEditPlace(index))
+                icon_action_button(mut v, "settings_delete_$index", "Delete session", state.delete_icon_image, true, false, 26.0, 14.0, Msg.SettingsDeletePlace(index))
+            })
+            v.on_click(Msg.Select(index))
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    .Start => .Some(Msg.SettingsDragStart(index)),
+                    .Move => .Some(Msg.SettingsDragMove { dy: ev.dy, row_h: ev.rect.h }),
+                    .End => .Some(Msg.SettingsDragEnd),
+                    .Cancel => .Some(Msg.SettingsDragEnd),
+                }
+            })
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    })
+}
+
+fn draw_settings_font(state: RtermUi, mut v: ui.View<Msg>) {
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let section_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_muted())
+    })
+    let value_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_MONO)
+        color: .Some(c_text())
+    })
+    let secondary_md = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0 }
+    let ghost_md = ui.kit.ButtonStyle { kind: .Ghost, size: .Md, radius: 8.0 }
+    let preview_st = v.style(ui.Style {
+        bg: .Some(c_input())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let preview_text_st = v.style(ui.Style {
+        font: ui.Font.sized(state.font_size_pt, ui.FACE_MONO)
+        color: .Some(c_text())
+    })
+    v.col("font_body", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        v.col("font_size_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("font_size_label", "FONT SIZE", section_st)
+            v.row("font_size_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                ui.kit.button(mut v, "font_smaller", "A−", secondary_md, .Dark, Msg.FontStep(-1i64))
+                v.text_box("font_size_value", "${state.font_size_pt.to_i64()} pt", .Fixed { pt: 54.0 }, .Hug, value_st)
+                ui.kit.button(mut v, "font_bigger", "A+", secondary_md, .Dark, Msg.FontStep(1i64))
+                v.space()
+                ui.kit.button(mut v, "font_reset", "Reset", ghost_md, .Dark, Msg.FontReset)
+            })
+            v.text("font_size_hint", "Ctrl+= and Ctrl+- (or ⌘ on macOS) resize the terminal font anywhere.", hint_st)
         })
-        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-    }
+        v.col("font_family_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            draw_field(mut v, "font_family", "Monospace family", "empty = system mono (e.g. SF Mono, Menlo, JetBrains Mono)", state.font_family, { move s => Msg.FontFamily(move s) })
+            v.row("font_family_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                ui.kit.button(mut v, "font_family_system", "Use system mono", secondary_md, .Dark, Msg.FontFamily(""))
+                v.text("font_family_note", "Changes apply live to the terminal and mono UI text.", hint_st)
+            })
+        })
+        v.col("font_preview_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("font_preview_label", "PREVIEW", section_st)
+            v.col("font_preview_box", ui.Box { style: preview_st, w: .Fill, h: .Hug }, |mut v| {
+                v.text_box("font_preview_text", "The quick brown fox · 0123456789 · ~!@#$%^&*()", .Fill, .Hug, preview_text_st)
+            })
+        })
+    })
 }
 
 fn draw_settings_about(state: RtermUi, mut v: ui.View<Msg>) {
@@ -2407,8 +2713,8 @@ fn draw_settings_about(state: RtermUi, mut v: ui.View<Msg>) {
     v.col("about_keys_block", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
         v.text("about_keys_label", "SHORTCUTS", section_st)
         v.text("about_keys_1", "⌘/Ctrl+1…0 switches tabs  ·  ⌘/Ctrl+N new session  ·  ⌘/Ctrl+R reconnect", hint_st)
-        v.text("about_keys_2", "Right-click a tab for its actions  ·  Click the rterm icon or ⌘/Ctrl+, for settings", hint_st)
-        v.text("about_keys_3", "Catalog files are plain .rterm-place files on disk.", hint_st)
+        v.text("about_keys_2", "Ctrl+= / Ctrl+- resizes the font  ·  ⌘/Ctrl+, opens settings", hint_st)
+        v.text("about_keys_3", "Right-click a tab for its actions  ·  Catalog files are plain .rterm-place files on disk.", hint_st)
     })
 }
 
@@ -2426,15 +2732,19 @@ fn draw_settings(state: RtermUi, mut v: ui.View<Msg>) {
             let panel_st = overlay_panel_style(mut v, 14.0f32, ui.Insets.all(18.0))
             v.col("settings_panel", ui.Box {
                 style: panel_st
-                w: .Fixed { pt: 680.0 }
-                h: .Hug
+                w: .Fixed { pt: MODAL_W }
+                h: .Fixed { pt: MODAL_H }
                 gap: 12.0
             }, |mut v| {
                 v.row("settings_head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
-                    draw_app_icon(state, mut v, "settings_icon", 22.0)
+                    if state.overlay_stack.len() > 1u64 {
+                        overlay_back_button(mut v, "settings_back", state.back_icon_image, "Back", Msg.OverlayBack)
+                    } else {
+                        draw_app_icon(state, mut v, "settings_icon", 22.0)
+                    }
                     v.text("settings_title", "Settings", title_st)
                     v.spacer("settings_gap", .Fixed { pt: 6.0 }, .Fill)
-                    ui.kit.segments(mut v, "settings_tabs", ["Sessions", "About"], state.settings_tab.to_u64(), 216.0, .Dark, { i => Msg.SettingsTab(i.to_u8()) })
+                    ui.kit.segments(mut v, "settings_tabs", ["Sessions", "Font", "About"], state.settings_tab.to_u64(), 324.0, .Dark, { i => Msg.SettingsTab(i.to_u8()) })
                     v.space()
                     ui.kit.button(mut v, "settings_done", "Done", ghost_sm, .Dark, Msg.CloseSettings)
                 })
@@ -2442,6 +2752,8 @@ fn draw_settings(state: RtermUi, mut v: ui.View<Msg>) {
                 v.rect("settings_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
                 if state.settings_tab == 0u8 {
                     draw_settings_sessions(state, mut v)
+                } else if state.settings_tab == 1u8 {
+                    draw_settings_font(state, mut v)
                 } else {
                     draw_settings_about(state, mut v)
                 }
@@ -2451,8 +2763,8 @@ fn draw_settings(state: RtermUi, mut v: ui.View<Msg>) {
 }
 
 fn draw_tab_menu(state: RtermUi, mut v: ui.View<Msg>) {
-    let (index, menu_x, menu_y) = match state.overlay {
-        .TabMenu { index, x, y } => {
+    let (index, menu_x, menu_y) = match overlay_top(state) {
+        .Some(.TabMenu { index, x, y }) => {
             if index < state.store.places.len() { (index, x, y) } else { return }
         },
         _ => return,
@@ -2509,14 +2821,14 @@ pub fn draw_ui(mut state: RtermUi, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { bg: .Some(c_bg()) })
     v.stack("root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
         draw_main(mut state, mut v)
-        match state.overlay {
-            .Editor => {
+        match overlay_top(state) {
+            .Some(.Editor) => {
                 if state.store.editor is .Some(_) { draw_editor(state, mut v) }
             },
-            .NewSession => draw_new_session(state, mut v),
-            .Routes => draw_routes(state, mut v),
-            .Settings => draw_settings(state, mut v),
-            .TabMenu { .. } => draw_tab_menu(state, mut v),
+            .Some(.NewSession) => draw_new_session(state, mut v),
+            .Some(.Routes) => draw_routes(state, mut v),
+            .Some(.Settings) => draw_settings(state, mut v),
+            .Some(.TabMenu { .. }) => draw_tab_menu(state, mut v),
             .None => (),
         }
     })
@@ -2534,6 +2846,7 @@ pub fn start_ui(move store: rterm.store.AppStore) -> u64 needs {
     std.sys.Clock,
 } {
     let state = RtermUi.new(move store)
+    load_font_settings(mut state)
     ensure_selected_live(mut state, .None)
     let i = 0u64
     while i < 12u64 {
@@ -2604,6 +2917,7 @@ fn on_runner(
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
+    ui.WindowHost,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
@@ -2680,6 +2994,10 @@ pub fn run_ui(handle: u64) -> u8 needs {
                     state_box.last_view_w = -1.0f32
                     state_box.last_view_h = -1.0f32
                 }
+                state_box.host = host
+                if !state_box.font_family.is_empty() {
+                    apply_font_family(mut state_box)
+                }
                 std.hot.box_put<RtermUi>(handle, move state_box)
             }
             // Decode the embedded app icon and UI icon pack and upload them to the host.
@@ -2687,6 +3005,7 @@ pub fn run_ui(handle: u64) -> u8 needs {
             state_box.icon_image = upload_png_icon(host, icon_png_bytes())
             state_box.edit_icon_image = upload_png_icon(host, edit_icon_png_bytes())
             state_box.delete_icon_image = upload_png_icon(host, delete_icon_png_bytes())
+            state_box.back_icon_image = upload_png_icon(host, back_icon_png_bytes())
             std.hot.box_put<RtermUi>(handle, move state_box)
             // Put keyboard focus into the terminal as soon as the window is laid out.
             let _ = r.send(mut state, ui.app.MAIN, Msg.FocusPane, on_runner)
