@@ -17,7 +17,8 @@ close $in;
 
 my $marker_v1 = "// rterm linux-host patch v1";
 my $marker_v2 = "// rterm linux-host patch v2";
-if (index($src, $marker_v2) >= 0) {
+my $marker_v3 = "// rterm linux-host patch v3";
+if (index($src, $marker_v3) >= 0) {
     exit 0;
 }
 
@@ -73,6 +74,8 @@ NEW
 
 # v2: two-layer rendering (base then overlay) with draw bands and QUAD_FROST
 # backdrop blur, matching ui.engine's frame contract on the pure-Blood Cairo host.
+if (index($src, $marker_v2) < 0) {
+
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm linux-host patch v1: printable fallback for Ctrl/Super chords.
 OLD
@@ -405,6 +408,21 @@ pub fn present_frame(host: u64, quads: [QuadInst], tris: [TriInst], icons: [u8],
     }
 }
 NEW
+
+}
+
+# v3: keep enough image slots for the app icon and the UI icon pack.
+replace_once(<<'OLDV3', <<'NEWV3', 'v3 marker');
+// rterm linux-host patch v2: printable chords, two-layer bands and frosted backdrop blur.
+OLDV3
+// rterm linux-host patch v3: printable chords, layers, blur and image slots.
+NEWV3
+
+replace_once(<<'OLDV3', <<'NEWV3', 'v3 image slots');
+const S_IMG_SLOTS: u64 = 4u64
+OLDV3
+const S_IMG_SLOTS: u64 = 8u64
+NEWV3
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";
 print {$out} $src;

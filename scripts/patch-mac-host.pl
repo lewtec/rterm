@@ -23,7 +23,8 @@ my $marker_v3 = "// rterm mac-host patch v3";
 my $marker_v4 = "// rterm mac-host patch v4";
 my $marker_v5 = "// rterm mac-host patch v5";
 my $marker_v6 = "// rterm mac-host patch v6";
-if (index($src, $marker_v6) >= 0) {
+my $marker_v7 = "// rterm mac-host patch v7";
+if (index($src, $marker_v7) >= 0) {
     exit 0;
 }
 
@@ -36,7 +37,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -943,6 +944,328 @@ pub fn present_frame(host: u64, quads: [QuadInst], tris: [TriInst], icons: [u8],
     }
 }
 NEWV6
+
+# v7: keep multiple uploaded images (app icon + UI icon pack) simultaneously.
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 marker');
+// rterm mac-host patch v6: autorelease pools, live resize, chords, images, layers, frosted blur.
+OLDV7
+// rterm mac-host patch v7: autorelease pools, resize, chords, icon pack images, layers and blur.
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 ImageSlot and HostState');
+@repr(C) @derive(Copy)
+pub struct HostState {
+    pub window: ObjcId,
+    pub view: ObjcId,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f32,
+    pub visible: u32,
+    pub closed: u32,
+    pub events_len: u32,
+    pub render: u64,
+    pub img_id: u64,
+    pub img_data: u64,
+    pub img_w: u64,
+    pub img_h: u64,
+    pub events: [HostEvent; 8],
+}
+OLDV7
+@repr(C) @derive(Copy)
+pub struct ImageSlot { pub id: u64, pub data: u64, pub w: u64, pub h: u64 }
+
+const MAC_IMG_SLOTS: u64 = 8u64
+
+@repr(C) @derive(Copy)
+pub struct HostState {
+    pub window: ObjcId,
+    pub view: ObjcId,
+    pub width: f64,
+    pub height: f64,
+    pub scale: f32,
+    pub visible: u32,
+    pub closed: u32,
+    pub events_len: u32,
+    pub render: u64,
+    pub images: [ImageSlot; 8],
+    pub events: [HostEvent; 8],
+}
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 make_state init');
+fn make_state_ptr() -> std.ffi.MutPtr<HostState> needs { CLib, std.Unsafe } {
+    let p = cmalloc(512u64)
+    let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(p.raw())
+    let zero = HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let init = HostState {
+        window: objc_zero()
+        view: objc_zero()
+        width: 0.0
+        height: 0.0
+        scale: 1.0
+        visible: 1u32
+        closed: 0u32
+        events_len: 0u32
+        render: 0u64
+        img_id: 0u64
+        img_data: 0u64
+        img_w: 0u64
+        img_h: 0u64
+        events: [zero, zero, zero, zero, zero, zero, zero, zero]
+    }
+OLDV7
+fn make_state_ptr() -> std.ffi.MutPtr<HostState> needs { CLib, std.Unsafe } {
+    let p = cmalloc(1024u64)
+    let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(p.raw())
+    let zero = HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let slot0 = ImageSlot { id: 0u64, data: 0u64, w: 0u64, h: 0u64 }
+    let init = HostState {
+        window: objc_zero()
+        view: objc_zero()
+        width: 0.0
+        height: 0.0
+        scale: 1.0
+        visible: 1u32
+        closed: 0u32
+        events_len: 0u32
+        render: 0u64
+        images: [slot0, slot0, slot0, slot0, slot0, slot0, slot0, slot0]
+        events: [zero, zero, zero, zero, zero, zero, zero, zero]
+    }
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 slot helpers');
+fn prim_layer_quad(b: [u8]) -> u64 {
+OLDV7
+fn empty_img_slot() -> ImageSlot { ImageSlot { id: 0u64, data: 0u64, w: 0u64, h: 0u64 } }
+fn find_img_slot(slots: [ImageSlot; 8], id: u64) -> ImageSlot {
+    if id == 0u64 { return empty_img_slot() }
+    let i = 0u64
+    while i < 8u64 {
+        if slots[i].id == id { return slots[i] }
+        i += 1u64
+    }
+    empty_img_slot()
+}
+fn find_img_index(slots: [ImageSlot; 8], id: u64) -> i64 {
+    if id == 0u64 { return -1i64 }
+    let i = 0u64
+    while i < 8u64 {
+        if slots[i].id == id { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+fn empty_img_index(slots: [ImageSlot; 8]) -> i64 {
+    let i = 0u64
+    while i < 8u64 {
+        if slots[i].id == 0u64 { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+fn max_img_id(slots: [ImageSlot; 8]) -> u64 {
+    let mx = 0u64
+    let i = 0u64
+    while i < 8u64 {
+        if slots[i].id > mx { mx = slots[i].id }
+        i += 1u64
+    }
+    mx
+}
+
+fn prim_layer_quad(b: [u8]) -> u64 {
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 draw_image_mac signature');
+fn draw_image_mac(rs: RenderState, b: [u8], clips: [ClipRect], clip_count: u64, img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, std.Unsafe } {
+    let rx = b_f32(b, 0u64).to_f64()
+    let ry = b_f32(b, 4u64).to_f64()
+    let rw = b_f32(b, 8u64).to_f64()
+    let rh = b_f32(b, 12u64).to_f64()
+    if !(rw > 0.5) || !(rh > 0.5) { return }
+    let iid = b_u32(b, 56u64).to_u64()
+    if img_id == 0u64 || iid != img_id || img_data == 0u64 || img_w == 0u64 || img_h == 0u64 { return }
+OLDV7
+fn draw_image_mac(rs: RenderState, b: [u8], clips: [ClipRect], clip_count: u64, slot: ImageSlot) needs { MacGfx, std.Unsafe } {
+    let rx = b_f32(b, 0u64).to_f64()
+    let ry = b_f32(b, 4u64).to_f64()
+    let rw = b_f32(b, 8u64).to_f64()
+    let rh = b_f32(b, 12u64).to_f64()
+    if !(rw > 0.5) || !(rh > 0.5) { return }
+    let iid = b_u32(b, 56u64).to_u64()
+    if slot.id == 0u64 || iid != slot.id || slot.data == 0u64 || slot.w == 0u64 || slot.h == 0u64 { return }
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 draw_image_mac slot data');
+    let size_bytes = img_w * img_h * 4u64
+    let provider = opt_p(MacGfx.data_provider(rs.cg_data_provider, p_at<()>(0u64), p_at<u8>(img_data), std.ffi.CSize.from_u64(size_bytes), p_at<()>(0u64)))
+    if provider == 0u64 { return }
+    let cgimg = opt_p(MacGfx.image_create(rs.cg_image_create, std.ffi.CSize.from_u64(img_w), std.ffi.CSize.from_u64(img_h), std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(32u64), std.ffi.CSize.from_u64(img_w * 4u64), pv(rs.space), 1u32 | (4u32 << 12u32), pv(provider), p_at<()>(0u64), 0u32, 0u32))
+OLDV7
+    let size_bytes = slot.w * slot.h * 4u64
+    let provider = opt_p(MacGfx.data_provider(rs.cg_data_provider, p_at<()>(0u64), p_at<u8>(slot.data), std.ffi.CSize.from_u64(size_bytes), p_at<()>(0u64)))
+    if provider == 0u64 { return }
+    let cgimg = opt_p(MacGfx.image_create(rs.cg_image_create, std.ffi.CSize.from_u64(slot.w), std.ffi.CSize.from_u64(slot.h), std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(32u64), std.ffi.CSize.from_u64(slot.w * 4u64), pv(rs.space), 1u32 | (4u32 << 12u32), pv(provider), p_at<()>(0u64), 0u32, 0u32))
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_layer_mac');
+fn present_layer_mac(rs: RenderState, layer: u64, max_band: u64,
+    quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect],
+    img_id: u64, img_data: u64, img_w: u64, img_h: u64, blur_img: u64) needs { MacGfx, CLib, std.Unsafe } {
+OLDV7
+fn present_layer_mac(rs: RenderState, layer: u64, max_band: u64,
+    quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect],
+    img_slots: [ImageSlot; 8], blur_img: u64) needs { MacGfx, CLib, std.Unsafe } {
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_layer image call');
+                draw_image_mac(rs, ib, clips, clips.len, img_id, img_data, img_w, img_h)
+OLDV7
+                draw_image_mac(rs, ib, clips, clips.len, find_img_slot(img_slots, b_u32(ib, 56u64).to_u64()))
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_layers');
+fn present_layers(rs: RenderState, quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect], img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, CLib, std.Unsafe } {
+OLDV7
+fn present_layers(rs: RenderState, quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect], img_slots: [ImageSlot; 8]) needs { MacGfx, CLib, std.Unsafe } {
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_layers layer calls');
+    present_layer_mac(rs, 0u64, max_band, quads, images, runs, text_bytes, clips, img_id, img_data, img_w, img_h, 0u64)
+OLDV7
+    present_layer_mac(rs, 0u64, max_band, quads, images, runs, text_bytes, clips, img_slots, 0u64)
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_layers overlay call');
+        present_layer_mac(rs, 1u64, max_band, quads, images, runs, text_bytes, clips, img_id, img_data, img_w, img_h, blur_img)
+OLDV7
+        present_layer_mac(rs, 1u64, max_band, quads, images, runs, text_bytes, clips, img_slots, blur_img)
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_render');
+fn present_render(rs: RenderState, quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect], img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, CLib, std.Unsafe } {
+    present_layers(rs, quads, images, runs, text_bytes, clips, img_id, img_data, img_w, img_h)
+}
+OLDV7
+fn present_render(rs: RenderState, quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect], img_slots: [ImageSlot; 8]) needs { MacGfx, CLib, std.Unsafe } {
+    present_layers(rs, quads, images, runs, text_bytes, clips, img_slots)
+}
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 present_frame call');
+        present_render(rs, quads, images, runs, text_bytes, clips, st.img_id, st.img_data, st.img_w, st.img_h)
+OLDV7
+        present_render(rs, quads, images, runs, text_bytes, clips, st.images)
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 image upload and release');
+@c_fn("blood_ui_image")
+pub fn image(host: u64, id: u64, rgba: [u8], w: u64, h: u64) -> u64 {
+    provide { std.Unsafe, CLib } {
+        if host == 0u64 || w == 0u64 || h == 0u64 || w > 8192u64 || h > 8192u64 { return id }
+        let need = w * h * 4u64
+        if rgba.len < need { return id }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.img_data != 0u64 { free_raw(st.img_data) }
+        let data = cmalloc(need)
+        if data.raw() == 0u64 { st.img_data = 0u64; st.img_id = 0u64; sp.write(st); return 0u64 }
+        let i = 0u64
+        while i < w * h {
+            let o = i * 4u64
+            let r = rgba[o].to_u32()
+            let g = rgba[o + 1u64].to_u32()
+            let b = rgba[o + 2u64].to_u32()
+            let a = rgba[o + 3u64].to_u32()
+            data.write_at(o, ((r * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 1u64, ((g * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 2u64, ((b * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 3u64, a.to_u8())
+            i += 1u64
+        }
+        let use_id = if id == 0u64 { 1u64 } else { id }
+        st.img_id = use_id
+        st.img_data = data.raw()
+        st.img_w = w
+        st.img_h = h
+        sp.write(st)
+        use_id
+    }
+}
+@c_fn("blood_ui_image_release")
+pub fn release_image(host: u64, id: u64) -> u64 {
+    provide { std.Unsafe, CLib } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.img_id == id && st.img_data != 0u64 {
+            free_raw(st.img_data)
+            st.img_data = 0u64
+            st.img_id = 0u64
+            sp.write(st)
+            return 1u64
+        }
+        0u64
+    }
+}
+OLDV7
+@c_fn("blood_ui_image")
+pub fn image(host: u64, id: u64, rgba: [u8], w: u64, h: u64) -> u64 {
+    provide { std.Unsafe, CLib } {
+        if host == 0u64 || w == 0u64 || h == 0u64 || w > 8192u64 || h > 8192u64 { return id }
+        let need = w * h * 4u64
+        if rgba.len < need { return id }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        let found = if id != 0u64 { find_img_index(st.images, id) } else { -1i64 }
+        let ix = if found >= 0i64 { found } else { empty_img_index(st.images) }
+        if ix < 0i64 { return 0u64 }
+        let slot_ix = ix.to_u64()
+        let prev = st.images[slot_ix]
+        if prev.data != 0u64 { free_raw(prev.data) }
+        let data = cmalloc(need)
+        if data.raw() == 0u64 {
+            st.images[slot_ix] = empty_img_slot()
+            sp.write(st)
+            return 0u64
+        }
+        let i = 0u64
+        while i < w * h {
+            let o = i * 4u64
+            let r = rgba[o].to_u32()
+            let g = rgba[o + 1u64].to_u32()
+            let b = rgba[o + 2u64].to_u32()
+            let a = rgba[o + 3u64].to_u32()
+            data.write_at(o, ((r * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 1u64, ((g * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 2u64, ((b * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 3u64, a.to_u8())
+            i += 1u64
+        }
+        let use_id = if id != 0u64 { id } else { max_img_id(st.images) + 1u64 }
+        st.images[slot_ix] = ImageSlot { id: use_id, data: data.raw(), w, h }
+        sp.write(st)
+        use_id
+    }
+}
+@c_fn("blood_ui_image_release")
+pub fn release_image(host: u64, id: u64) -> u64 {
+    provide { std.Unsafe, CLib } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        let ix = find_img_index(st.images, id)
+        if ix < 0i64 { return 0u64 }
+        let slot_ix = ix.to_u64()
+        let prev = st.images[slot_ix]
+        if prev.data != 0u64 { free_raw(prev.data) }
+        st.images[slot_ix] = empty_img_slot()
+        sp.write(st)
+        1u64
+    }
+}
+NEWV7
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";
 print {$out} $src;

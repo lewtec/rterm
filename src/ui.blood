@@ -41,7 +41,9 @@ pub enum Msg {
     SettingsTab(u8),
     SettingsEditPlace(u64),
     SettingsDeletePlace(u64),
-    SettingsMovePlace { index: u64, delta: i64 },
+    SettingsDragStart(u64),
+    SettingsDragMove { dy: f32, row_h: f32 },
+    SettingsDragEnd,
     TabMenuOpen { index: u64, x: f32, y: f32 },
     TabMenuClose,
     TabMenuAction { index: u64, action: u8 },
@@ -110,6 +112,8 @@ pub struct RtermUi {
     pub notice: Option<str>,
     pub overlay: Overlay,
     pub settings_tab: u8,
+    pub settings_drag_id: Option<std.Uuid>,
+    pub settings_drag_start: Option<u64>,
     pub new_session_backend: rterm.Backend,
     pub new_session_name: str,
     pub new_route_host: str,
@@ -130,6 +134,8 @@ pub struct RtermUi {
     pub font_ascent: f32,
     pub font_descent: f32,
     pub icon_image: ui.ImageId,
+    pub edit_icon_image: ui.ImageId,
+    pub delete_icon_image: ui.ImageId,
 }
 
 pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
@@ -141,6 +147,8 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         notice: .None,
         overlay: .None,
         settings_tab: 0u8,
+        settings_drag_id: .None,
+        settings_drag_start: .None,
         new_session_backend: rterm.Backend.Tmux,
         new_session_name: "",
         new_route_host: "",
@@ -161,6 +169,8 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         font_ascent: 12.0f32,
         font_descent: 4.0f32,
         icon_image: ui.ImageId.none(),
+        edit_icon_image: ui.ImageId.none(),
+        delete_icon_image: ui.ImageId.none(),
     }
     ui
 }
@@ -966,18 +976,58 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                 ensure_selected_live(mut state, .None)
             }
         },
-        .SettingsMovePlace { index, delta } => {
+        .SettingsDragStart(index) => {
             if index < state.store.places.len() {
-                let id = state.store.places[index].id
-                let count = state.store.places.len()
-                if delta < 0i64 && index > 0u64 {
-                    let onto = state.store.places[index - 1u64].id
-                    state.store.move_place(id, onto)
-                } else if delta > 0i64 && index + 1u64 < count {
-                    let onto = state.store.places[index + 1u64].id
-                    state.store.move_place(id, onto)
-                }
+                state.settings_drag_id = .Some(state.store.places[index].id)
+                state.settings_drag_start = .Some(index)
             }
+        },
+        .SettingsDragMove { dy, row_h } => {
+            match state.settings_drag_id {
+                .Some(drag_id) => {
+                    match state.settings_drag_start {
+                        .Some(start) => {
+                            let count = state.store.places.len()
+                            let stride = row_h + 12.0f32
+                            if count > 1u64 && stride > 1.0f32 {
+                                let raw = dy / stride
+                                let delta = if raw >= 0.0f32 { (raw + 0.5f32).to_i64() } else { (raw - 0.5f32).to_i64() }
+                                let wanted = start.to_i64() + delta
+                                let target_i = if wanted < 0i64 {
+                                    0i64
+                                } else if wanted >= (count - 1u64).to_i64() {
+                                    (count - 1u64).to_i64()
+                                } else {
+                                    wanted
+                                }
+                                let target = target_i.to_u64()
+                                let current: Option<u64> = for idx in 0u64..count {
+                                    if state.store.places[idx].id == drag_id { break .Some(idx) }
+                                } else {
+                                    .None
+                                }
+                                match current {
+                                    .Some(cur) => {
+                                        if target != cur && target < count {
+                                            let target_id = state.store.places[target].id
+                                            if target_id != drag_id {
+                                                state.store.move_place(drag_id, target_id)
+                                            }
+                                        }
+                                    },
+                                    .None => (),
+                                }
+                            }
+                        },
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+        },
+        .SettingsDragEnd => {
+            state.settings_drag_id = .None
+            state.settings_drag_start = .None
         },
         .TabMenuOpen { index, x, y } => {
             if index < state.store.places.len() {
@@ -1470,6 +1520,92 @@ fn draw_app_icon(state: RtermUi, mut v: ui.View<Msg>, key: str, size: f32) {
     v.describe_image("rterm")
 }
 
+fn upload_png_icon(host: u64, png: Vec<u8>) -> ui.ImageId needs { ui.WindowHost } {
+    if host == 0u64 || png.len() == 0u64 { return ui.ImageId.none() }
+    let icon_result: Result<image.Image, image.Error> = try {
+        image.decode(png.view_of(), image.Caps.default())?
+    }
+    match icon_result {
+        .Ok(decoded) => {
+            let raw_id = ui.WindowHost.image(host, 0u64, decoded.pixels.view_of(), decoded.w.to_u64(), decoded.h.to_u64())
+            if raw_id != 0u64 {
+                return ui.ImageId { raw: raw_id.to_u32() }
+            }
+            ui.ImageId.none()
+        },
+        .Err(_) => ui.ImageId.none(),
+    }
+}
+
+fn draw_packed_icon(mut v: ui.View<Msg>, key: str, image: ui.ImageId, size: f32) {
+    if image.is_none() {
+        v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size })
+        return
+    }
+    v.image(key, ui.Size { w: size, h: size }, image)
+    v.decorative()
+}
+
+fn icon_action_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    image: ui.ImageId,
+    danger: bool,
+    disabled: bool,
+    side: f32,
+    icon_pt: f32,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.05) } else { c_input() })
+            border_w: 1.0
+            border: .Some(if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.16) } else { c_border() })
+            radius: 6.0
+            opacity: 0.38
+            focus_for: id
+        })
+        v.row(key, ui.Box {
+            style: st
+            w: .Fixed { pt: side }
+            h: .Fixed { pt: side }
+            align: .Center
+            justify: .Center
+        }, |mut v| {
+            draw_packed_icon(mut v, "icon", image, icon_pt)
+        })
+        v.describe(ui.DISABLED, label)
+        return
+    }
+    let bg = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.14) } else { ui.Color.from_rgb(0x222733u32, 1.0) }
+    let hover_bg = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.24) } else { ui.Color.from_rgb(0x2C3342u32, 1.0) }
+    let pressed_bg = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.32) } else { ui.Color.from_rgb(0x1A1F29u32, 1.0) }
+    let border = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.38) } else { c_border() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 6.0
+        focus_for: id
+    })
+    v.row(key, ui.Box {
+        style: st
+        w: .Fixed { pt: side }
+        h: .Fixed { pt: side }
+        align: .Center
+        justify: .Center
+    }, |mut v| {
+        draw_packed_icon(mut v, "icon", image, icon_pt)
+    })
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
 fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
     let place = state.store.places[index]
     let selected = state.store.selected_id == .Some(place.id)
@@ -1946,8 +2082,6 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
     })
     let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
     let secondary_sm = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 7.0 }
-    let danger_sm = ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 7.0 }
-    let danger_md = ui.kit.ButtonStyle { kind: .Danger, size: .Md, radius: 8.0 }
     let issue = match editor.backend {
         rterm.Backend.Herdr => ""
         rterm.Backend.Tmux => if editor.session.is_empty() { "tmux needs a session name." } else { "" }
@@ -2006,7 +2140,7 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
                             color: .Some(c_green())
                         }))
                     }
-                    ui.kit.button(mut v, "route_remove_$index", "Remove", danger_sm, .Dark, Msg.EditorRemoveRoute(index))
+                    icon_action_button(mut v, "route_remove_$index", "Remove route", state.delete_icon_image, true, false, 26.0, 14.0, Msg.EditorRemoveRoute(index))
                 })
             }
             v.row("edit_new_route_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
@@ -2025,7 +2159,7 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
         }
         v.row("editor_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
             if !is_new {
-                ui.kit.button(mut v, "editor_delete", "Delete", danger_md, .Dark, Msg.DeleteSelected)
+                icon_action_button(mut v, "editor_delete", "Delete place", state.delete_icon_image, true, false, 32.0, 16.0, Msg.DeleteSelected)
             }
             v.space()
             ui.kit.button(mut v, "editor_cancel", "Cancel", ghost_sm, .Dark, Msg.EditorCancel)
@@ -2168,12 +2302,10 @@ fn draw_settings_sessions(state: RtermUi, mut v: ui.View<Msg>) {
         font: ui.Font.sized(11.5, ui.FACE_MONO)
         color: .Some(c_subtle())
     })
-    let secondary_sm = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-    let danger_sm = ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 6.0 }
     v.row("settings_sessions_bar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
         v.col("settings_sessions_copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
             v.text("settings_sessions_title", "Sessions", label_st)
-            v.text("settings_sessions_hint", "Click a row to open its tab. Add, edit, reorder or delete sessions here.", hint_st)
+            v.text("settings_sessions_hint", "Click to open · swipe to reorder · icons edit or delete", hint_st)
         })
         ui.kit.button(mut v, "settings_add", "+ Add session", ui.kit.ButtonStyle {
             kind: .Primary
@@ -2189,14 +2321,24 @@ fn draw_settings_sessions(state: RtermUi, mut v: ui.View<Msg>) {
     for index in 0u64..count {
         let place = state.store.places[index]
         let selected = state.store.selected_id == .Some(place.id)
+        let dragging = match state.settings_drag_id {
+            .Some(id) => id == place.id,
+            .None => false,
+        }
         let row_st = v.style(ui.Style {
-            bg: .Some(if selected { ui.Color.from_rgb(0x1B2B47u32, 1.0) } else { c_input() })
+            bg: .Some(if dragging {
+                ui.Color.from_rgb(0x243A5Eu32, 1.0)
+            } else if selected {
+                ui.Color.from_rgb(0x1B2B47u32, 1.0)
+            } else {
+                c_input()
+            })
             border_w: 1.0
-            border: .Some(if selected { c_accent() } else { c_border() })
+            border: .Some(if dragging || selected { c_accent() } else { c_border() })
             radius: 8.0
             pad: ui.Insets.xy(8.0, 6.0)
         })
-        v.row("settings_row_$index", ui.Box {
+        v.row("settings_row_${place.id.text()}", ui.Box {
             style: row_st
             w: .Fill
             h: .Hug
@@ -2208,22 +2350,18 @@ fn draw_settings_sessions(state: RtermUi, mut v: ui.View<Msg>) {
                 v.text_box("settings_label_$index", title_of(place), .Fill, .Hug, label_st)
                 v.text_box("settings_meta_$index", session_meta(place), .Fill, .Hug, meta_st)
             })
-            ui.kit.button(mut v, "settings_up_$index", "↑", ui.kit.ButtonStyle {
-                kind: .Ghost
-                size: .Sm
-                radius: 6.0
-                disabled: index == 0u64
-            }, .Dark, Msg.SettingsMovePlace { index, delta: -1i64 })
-            ui.kit.button(mut v, "settings_down_$index", "↓", ui.kit.ButtonStyle {
-                kind: .Ghost
-                size: .Sm
-                radius: 6.0
-                disabled: index + 1u64 >= count
-            }, .Dark, Msg.SettingsMovePlace { index, delta: 1i64 })
-            ui.kit.button(mut v, "settings_edit_$index", "Edit", secondary_sm, .Dark, Msg.SettingsEditPlace(index))
-            ui.kit.button(mut v, "settings_delete_$index", "Delete", danger_sm, .Dark, Msg.SettingsDeletePlace(index))
+            icon_action_button(mut v, "settings_edit_$index", "Edit session", state.edit_icon_image, false, false, 26.0, 14.0, Msg.SettingsEditPlace(index))
+            icon_action_button(mut v, "settings_delete_$index", "Delete session", state.delete_icon_image, true, false, 26.0, 14.0, Msg.SettingsDeletePlace(index))
         })
         v.on_click(Msg.Select(index))
+        v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+            match ev.kind {
+                .Start => .Some(Msg.SettingsDragStart(index)),
+                .Move => .Some(Msg.SettingsDragMove { dy: ev.dy, row_h: ev.rect.h }),
+                .End => .Some(Msg.SettingsDragEnd),
+                .Cancel => .Some(Msg.SettingsDragEnd),
+            }
+        })
         v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     }
 }
@@ -2544,24 +2682,12 @@ pub fn run_ui(handle: u64) -> u8 needs {
                 }
                 std.hot.box_put<RtermUi>(handle, move state_box)
             }
-            // Decode the embedded app icon and upload it to the host.
-            let icon_png = icon_png_bytes()
-            let icon_result: Result<image.Image, image.Error> = if icon_png.len() > 0u64 {
-                try { image.decode(icon_png.view_of(), image.Caps.default())? }
-            } else {
-                .Err(image.Error.Unsupported)
-            }
-            match icon_result {
-                .Ok(decoded) => {
-                    let raw_id = ui.WindowHost.image(host, 0u64, decoded.pixels.view_of(), decoded.w.to_u64(), decoded.h.to_u64())
-                    if raw_id != 0u64 {
-                        let state_box = std.hot.box_take<RtermUi>(handle)
-                        state_box.icon_image = ui.ImageId { raw: raw_id.to_u32() }
-                        std.hot.box_put<RtermUi>(handle, move state_box)
-                    }
-                },
-                .Err(_) => (),
-            }
+            // Decode the embedded app icon and UI icon pack and upload them to the host.
+            let state_box = std.hot.box_take<RtermUi>(handle)
+            state_box.icon_image = upload_png_icon(host, icon_png_bytes())
+            state_box.edit_icon_image = upload_png_icon(host, edit_icon_png_bytes())
+            state_box.delete_icon_image = upload_png_icon(host, delete_icon_png_bytes())
+            std.hot.box_put<RtermUi>(handle, move state_box)
             // Put keyboard focus into the terminal as soon as the window is laid out.
             let _ = r.send(mut state, ui.app.MAIN, Msg.FocusPane, on_runner)
             r.invalidate(ui.app.MAIN)
