@@ -85,6 +85,7 @@ pub struct LivePane {
 pub struct RtermUi {
     pub store: rterm.store.AppStore,
     pub live: Option<LivePane>,
+    pub parked: Vec<LivePane>,
     pub rx: std.bytes.Bytes,
     pub notice: Option<str>,
     pub show_routes: bool,
@@ -115,6 +116,7 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
     let ui = RtermUi {
         store,
         live: .None,
+        parked: Vec.new<LivePane>(),
         rx: std.bytes.Bytes.with_capacity(65536u64),
         notice: .None,
         show_routes: false,
@@ -199,6 +201,22 @@ fn close_entry(move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
     let _ = ui.terminal.LocalSession.kill_and_close(move session)
 }
 
+fn set_live(mut state: RtermUi, move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
+    let prev = std.mem.replace(mut state.live, Option<LivePane>.Some(move entry))
+    match move prev {
+        .Some(old) => close_entry(move old),
+        .None => (),
+    }
+}
+
+fn set_live_opt(mut state: RtermUi, move value: Option<LivePane>) needs { pty.PtySys, std.os.Libc } {
+    let prev = std.mem.replace(mut state.live, move value)
+    match move prev {
+        .Some(old) => close_entry(move old),
+        .None => (),
+    }
+}
+
 fn close_live(mut state: RtermUi) needs { pty.PtySys, std.os.Libc } {
     let old = std.mem.replace(mut state.live, Option<LivePane>.None)
     match move old {
@@ -207,19 +225,172 @@ fn close_live(mut state: RtermUi) needs { pty.PtySys, std.os.Libc } {
     }
 }
 
-fn put_live(mut state: RtermUi, move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
-    let old = std.mem.replace(mut state.live, Option<LivePane>.Some(move entry))
+fn close_live_id(mut state: RtermUi, id: std.Uuid) needs { pty.PtySys, std.os.Libc } {
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
     match move old {
-        .Some(prev) => close_entry(move prev),
+        .Some(entry) => {
+            if entry.place_id == id {
+                close_entry(move entry)
+            } else {
+                set_live(mut state, move entry)
+            }
+        },
         .None => (),
+    }
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        if entry.place_id == id {
+            close_entry(move entry)
+        } else {
+            state.parked.push(move entry)
+        }
     }
 }
 
+fn drop_all_live(mut state: RtermUi) needs { pty.PtySys, std.os.Libc } {
+    close_live(mut state)
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        close_entry(move entry)
+    }
+}
+
+fn put_live(mut state: RtermUi, move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
+    let id = entry.place_id
+    // Keep the previous tab alive in the background instead of closing it.
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    match move old {
+        .Some(prev) => {
+            if prev.place_id == id {
+                close_entry(move prev)
+            } else {
+                state.parked.push(move prev)
+            }
+        },
+        .None => (),
+    }
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for prev in move parked {
+        if prev.place_id == id {
+            close_entry(move prev)
+        } else {
+            state.parked.push(move prev)
+        }
+    }
+    set_live(mut state, move entry)
+}
+
+fn parked_index(state: RtermUi, id: std.Uuid, generation: u32) -> Option<u64> {
+    for index in 0u64..state.parked.len() {
+        let entry = state.parked[index]
+        if entry.place_id == id && entry.generation == generation {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+fn reset_pane_view(mut state: RtermUi, had_live: bool) {
+    state.last_view_w = -1.0f32
+    state.last_view_h = -1.0f32
+    state.pending_resize = false
+    state.last_log_poll_ns = 0u64
+    state.wheel_accum_y = 0.0f32
+    state.focus_attempts = 0u8
+    if !had_live || !state.pane_focused {
+        state.pane_focused = false
+        state.want_focus_pane = true
+    } else {
+        state.want_focus_pane = false
+    }
+}
+
+fn ensure_selected_live(
+    mut state: RtermUi,
+    specific_route: Option<rterm.route.Route>,
+) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let id = match state.store.selected_id {
+        .Some(value) => value
+        .None => return,
+    }
+    let generation = state.store.attach_generation(id)
+    match state.live {
+        .Some(entry) => {
+            if entry.place_id == id && entry.generation == generation {
+                state.want_focus_pane = !state.pane_focused
+                return
+            }
+        },
+        .None => (),
+    }
+    if specific_route is .None {
+        if parked_index(state, id, generation) is .Some(index) {
+            let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+            let had_live = old is .Some(_)
+            match move old {
+                .Some(prev) => {
+                    if prev.place_id == id {
+                        close_entry(move prev)
+                    } else {
+                        state.parked.push(move prev)
+                    }
+                },
+                .None => (),
+            }
+            match try { state.parked.remove(index)? } {
+                .Ok(entry) => {
+                    set_live(mut state, move entry)
+                    reset_pane_view(mut state, had_live)
+                },
+                .Err(_) => (),
+            }
+            state.notice = .None
+            return
+        }
+    }
+    // No reusable session: close any stale session for this tab, park the other
+    // live tab, and start a fresh attach for the selected place.
+    let had_live = state.live is .Some(_)
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    match move old {
+        .Some(prev) => {
+            if prev.place_id == id {
+                close_entry(move prev)
+            } else {
+                state.parked.push(move prev)
+            }
+        },
+        .None => (),
+    }
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        if entry.place_id == id {
+            close_entry(move entry)
+        } else {
+            state.parked.push(move entry)
+        }
+    }
+    reset_pane_view(mut state, had_live)
+    attach_place(mut state, specific_route)
+}
+
 fn discard_ui(move state: RtermUi) needs { pty.PtySys, std.os.Libc } {
-    let RtermUi { live: slot, .. } = move state
+    let RtermUi { live: slot, parked: spots, .. } = move state
     match move slot {
         .Some(entry) => close_entry(move entry),
         .None => (),
+    }
+    for entry in move spots {
+        close_entry(move entry)
     }
 }
 
@@ -249,7 +420,6 @@ fn attach_place(
         .Some(value) => value,
         .None => return,
     }
-    close_live(mut state)
     let generation = state.store.attach_generation(id)
     let mut_route: Option<rterm.route.Route> = .None
     if !place.is_local() {
@@ -328,14 +498,7 @@ fn attach_place(
         log_seen: 0u64,
         saw_output: false,
     })
-    state.last_view_w = 0.0f32
-    state.last_view_h = 0.0f32
-    state.pending_resize = false
-    state.last_log_poll_ns = 0u64
-    state.want_focus_pane = true
-    state.pane_focused = false
-    state.focus_attempts = 0u8
-    state.wheel_accum_y = 0.0f32
+    reset_pane_view(mut state, true)
     state.notice = .None
 }
 
@@ -407,21 +570,19 @@ fn dispatch_pane_input(
     }
 }
 
-fn poll_live(mut state: RtermUi) -> bool needs {
+fn poll_entry(
+    mut state: RtermUi,
+    move entry: LivePane,
+    active: bool,
+    now_ns: u64,
+) -> (Option<LivePane>, bool) needs {
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
     std.sys.Fs,
-    std.sys.Clock,
 } {
-    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
-    let entry = match old {
-        .Some(value) => value,
-        .None => return false,
-    }
     let changed = false
-    let now_ns = std.sys.Clock.now()
-    if state.pending_resize {
+    if active && state.pending_resize {
         state.pending_resize = false
         // Apply window resizes immediately instead of waiting out the pane's 50 ms
         // coalescing debounce, so live resize keeps the terminal reflowed every frame.
@@ -461,7 +622,7 @@ fn poll_live(mut state: RtermUi) -> bool needs {
                     state.store.note_tty(entry.place_id)
                 }
                 had_data = true
-                changed = true
+                if active { changed = true }
             }
         },
         .Ok(ui.terminal.PollRead.Pending) => (),
@@ -494,7 +655,7 @@ fn poll_live(mut state: RtermUi) -> bool needs {
         let tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.tick(now_ns, mut tick_actions)
         send_actions(mut entry.session, move tick_actions)
-        changed = true
+        if active { changed = true }
     }
     match entry.verbose_log {
         .Some(path) => {
@@ -511,7 +672,7 @@ fn poll_live(mut state: RtermUi) -> bool needs {
                             continue
                         }
                         state.store.ingest_trace(entry.place_id, trimmed)
-                        changed = true
+                        if active { changed = true }
                     }
                 }
             }
@@ -529,10 +690,37 @@ fn poll_live(mut state: RtermUi) -> bool needs {
             state.store.handle_exit(id, code, .Some(generation))
             let session = entry.session
             let _ = ui.terminal.LocalSession.close(move session)
+            (.None, true)
         },
-        .None => {
-            put_live(mut state, move entry)
-        },
+        .None => (.Some(move entry), changed),
+    }
+}
+
+fn poll_live(mut state: RtermUi) -> bool needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let now_ns = std.sys.Clock.now()
+    let active_old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    let active_result = match active_old {
+        .Some(entry) => poll_entry(mut state, move entry, true, now_ns),
+        .None => (Option<LivePane>.None, false),
+    }
+    let (active_new, active_changed) = active_result
+    set_live_opt(mut state, active_new)
+    let changed = active_changed
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        let result = poll_entry(mut state, move entry, false, now_ns)
+        let (alive, entry_changed) = result
+        if entry_changed { changed = true }
+        match move alive {
+            .Some(value) => state.parked.push(move value),
+            .None => (),
+        }
     }
     changed
 }
@@ -584,7 +772,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.store.select_place_at(index)
             state.show_routes = false
             state.show_more = false
-            attach_place(mut state, .None)
+            ensure_selected_live(mut state, .None)
         },
         .AddPlace => {
             state.show_more = false
@@ -611,9 +799,9 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.show_more = false
             match state.store.selected_id {
                 .Some(id) => {
-                    close_live(mut state)
+                    close_live_id(mut state, id)
                     state.store.delete(id)
-                    attach_place(mut state, .None)
+                    ensure_selected_live(mut state, .None)
                 },
                 .None => (),
             }
@@ -647,10 +835,10 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         },
         .Reconnect => {
             state.store.reconnect_selected()
-            attach_place(mut state, .None)
+            ensure_selected_live(mut state, .None)
         },
         .Sleep => {
-            close_live(mut state)
+            drop_all_live(mut state)
             state.store.drop_all_connections()
             state.show_routes = false
         },
@@ -682,7 +870,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                 if index < selected.routes.len() {
                     let route = selected.routes[index].clone()
                     state.store.select(selected.id)
-                    attach_place(mut state, .Some(route))
+                    ensure_selected_live(mut state, .Some(route))
                 }
             }
         },
@@ -879,7 +1067,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.store.save_editor()
             state.show_routes = false
             state.show_more = false
-            attach_place(mut state, .None)
+            ensure_selected_live(mut state, .None)
             state.want_focus_pane = true
         },
         .EditorCancel => {
@@ -910,7 +1098,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                     state.new_session_open = false
                     state.new_session_name = ""
                     let _ = id
-                    attach_place(mut state, .None)
+                    ensure_selected_live(mut state, .None)
                 },
                 .None => state.new_session_open = false,
             }
@@ -1808,7 +1996,7 @@ pub fn start_ui(move store: rterm.store.AppStore) -> u64 needs {
     std.sys.Clock,
 } {
     let state = RtermUi.new(move store)
-    attach_place(mut state, .None)
+    ensure_selected_live(mut state, .None)
     let i = 0u64
     while i < 12u64 {
         std.time.sleep(std.time.millis(15i64))
