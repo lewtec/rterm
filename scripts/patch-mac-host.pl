@@ -488,7 +488,7 @@ OLDV5
     @indirect fn msg_value_get(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, out: std.ffi.MutPtr<()>, size: std.ffi.CULong);
     @indirect fn data_provider(fp: u64, info: std.ffi.Ptr<()>, data: std.ffi.Ptr<u8>, size: std.ffi.CSize, release: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>>;
     @indirect fn image_create(fp: u64, w: std.ffi.CSize, h: std.ffi.CSize, bpc: std.ffi.CSize, bpp: std.ffi.CSize, bpr: std.ffi.CSize, space: std.ffi.Ptr<()>, bitmap_info: u32, provider: std.ffi.Ptr<()>, decode: std.ffi.Ptr<()>, interpolate: u32, intent: u32) -> Option<std.ffi.Ptr<()>>;
-    @indirect fn draw_image(fp: u64, ctx: std.ffi.Ptr<()>, rect: NsRect, image: std.ffi.Ptr<()>);
+    @indirect fn draw_image(fp: u64, ctx: std.ffi.Ptr<()>, move rect: NsRect, image: std.ffi.Ptr<()>);
     @indirect fn set_alpha(fp: u64, ctx: std.ffi.Ptr<()>, a: f64);
     @indirect fn set_interp(fp: u64, ctx: std.ffi.Ptr<()>, quality: u32);
 }
