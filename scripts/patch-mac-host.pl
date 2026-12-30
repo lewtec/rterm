@@ -27,7 +27,8 @@ my $marker_v7 = "// rterm mac-host patch v7";
 my $marker_v8 = "// rterm mac-host patch v8";
 my $marker_v9 = "// rterm mac-host patch v9";
 my $marker_v10 = "// rterm mac-host patch v10";
-if (index($src, $marker_v10) >= 0) {
+my $marker_v11 = "// rterm mac-host patch v11";
+if (index($src, $marker_v11) >= 0) {
     exit 0;
 }
 
@@ -40,7 +41,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -354,7 +355,7 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
@@ -393,7 +394,7 @@ NEW
 
 # v3: do not hand already-translated key events to AppKit, which beeps for
 # unhandled Return/Enter keyDowns in the key window.
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v3 marker');
 // rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
@@ -415,7 +416,7 @@ NEW
 
 }
 
-if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 # v4: emit EV_QUIT when the user closes the last window so the process exits.
 replace_once(<<'OLD', <<'NEW', 'v4 marker');
@@ -456,7 +457,7 @@ NEW
 
 }
 
-if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 # v5: render uploaded RGBA images (real app icon) through CoreGraphics.
 replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
@@ -665,7 +666,7 @@ NEWV5
 
 }
 
-if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 # v6: two-layer rendering (base then overlay), draw bands, and frosted backdrop blur.
 replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
@@ -960,7 +961,7 @@ NEWV6
 
 }
 
-if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 # v7: keep multiple uploaded images (app icon + UI icon pack) simultaneously.
 replace_once(<<'OLDV7', <<'NEWV7', 'v7 marker');
@@ -1178,7 +1179,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 # v8: honor WindowHost.font on the monospace slot via CTFontCreateWithName.
 replace_once(<<'OLDV8', <<'NEWV8', 'v8 marker');
@@ -1423,7 +1424,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
+if (index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 # v9: real NSPasteboard clipboard read/write through AppKit selectors.
 replace_once(<<'OLDV9', <<'NEWV9', 'v9 marker');
@@ -1510,7 +1511,7 @@ NEWV9
 
 # v10: frameless full-size content window with hidden native traffic lights and
 # custom header controls (minimize/zoom/move) driven by rterm's WindowChrome service.
-if (index($src, $marker_v10) < 0) {
+if (index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0) {
 
 replace_once(<<'OLDV10', <<'NEWV10', 'v10 marker');
 // rterm mac-host patch v9: resize, chords, icon pack images, layers, blur, custom mono font and clipboard.
@@ -1624,6 +1625,145 @@ pub fn window_move_by(host: u64, dx: f32, dy: f32) -> u64 {
     }
 }
 NEWV10
+
+}
+
+# v11: explicit zoom toggle using the window frame and NSScreen.visibleFrame
+# (NSWindow zoom: is a no-op for the full-size-content frameless window).
+if (index($src, $marker_v11) < 0) {
+
+replace_once(<<'OLDV11', <<'NEWV11', 'v11 marker');
+// rterm mac-host patch v10: resize, chords, icon pack images, layers, blur, custom mono font, clipboard and frameless chrome.
+OLDV11
+// rterm mac-host patch v11: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome and explicit zoom.
+NEWV11
+
+replace_once(<<'OLDV11', <<'NEWV11', 'v11 HostState zoom fields');
+    pub closed: u32,
+    pub events_len: u32,
+OLDV11
+    pub closed: u32,
+    pub zoomed: bool,
+    pub zoom_x: f64,
+    pub zoom_y: f64,
+    pub zoom_w: f64,
+    pub zoom_h: f64,
+    pub events_len: u32,
+NEWV11
+
+replace_once(<<'OLDV11', <<'NEWV11', 'v11 AppKit mainScreen');
+    @objc("zoom:") fn zoom(win: ObjcId, sender: ObjcId);
+}
+OLDV11
+    @objc("zoom:") fn zoom(win: ObjcId, sender: ObjcId);
+    @objc("mainScreen") fn main_screen(cls: ObjcId) -> u64;
+}
+NEWV11
+
+replace_once(<<'OLDV11', <<'NEWV11', 'v11 RawObjc frame setter');
+    @indirect fn point_void(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, x: f64, y: f64);
+}
+OLDV11
+    @indirect fn point_void(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, x: f64, y: f64);
+    @indirect fn frame_void(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, move frame: NsRect, display: bool);
+}
+NEWV11
+
+replace_once(<<'OLDV11', <<'NEWV11', 'v11 make_state zoom fields');
+        closed: 0u32
+        events_len: 0u32
+OLDV11
+        closed: 0u32
+        zoomed: false
+        zoom_x: 0.0
+        zoom_y: 0.0
+        zoom_w: 0.0
+        zoom_h: 0.0
+        events_len: 0u32
+NEWV11
+
+replace_once(<<'OLDV11', <<'NEWV11', 'v11 frame helper and custom zoom');
+@c_fn("blood_ui_window_minimize")
+OLDV11
+fn ns_rect_for_key(obj: u64, key_name: std.ffi.CStr) -> NsRect needs { std.Unsafe, CLib, AppKit, MacGfx } {
+    let empty = NsRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    if obj == 0u64 { return empty }
+    let f_msg = raw_msg_send()
+    if f_msg == 0u64 { return empty }
+    let scratch = cmalloc(32u64)
+    if scratch.raw() == 0u64 { return empty }
+    let key = AppKit.nsstring(CLib.get_class(std.ffi.cstr_static("NSString")), key_name)
+    let sel_vk = sel_tok(std.ffi.cstr_static("valueForKey:"))
+    let sel_gv = sel_tok(std.ffi.cstr_static("getValue:size:"))
+    let val = opt_p(MacGfx.msg_obj_1(f_msg, pv(obj), pv(sel_vk), pv(key.raw)))
+    if val == 0u64 {
+        free_raw(scratch.raw())
+        return empty
+    }
+    MacGfx.msg_value_get(f_msg, pv(val), pv(sel_gv), m_at<()>(scratch.raw()), std.ffi.CULong.from_u64(32u64))
+    let out = m_at<NsRect>(scratch.raw()).read()
+    free_raw(scratch.raw())
+    out
+}
+
+@c_fn("blood_ui_window_minimize")
+NEWV11
+
+replace_once(<<'OLDV11', <<'NEWV11', 'v11 window zoom implementation');
+@c_fn("blood_ui_window_zoom")
+pub fn window_zoom(host: u64) -> u64 {
+    provide { std.Unsafe, CLib, AppKit } {
+        if host == 0u64 { return 0u64 }
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.closed != 0u32 { return 0u64 }
+        AppKit.zoom(st.window, st.window)
+        1u64
+    }
+}
+OLDV11
+@c_fn("blood_ui_window_zoom")
+pub fn window_zoom(host: u64) -> u64 {
+    provide { std.Unsafe } {
+    provide { CLib, AppKit, MacGfx, RawObjc } {
+        if host == 0u64 { return 0u64 }
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.closed != 0u32 || st.window.raw == 0u64 { return 0u64 }
+        let f_msg = raw_msg_send()
+        if f_msg == 0u64 { return 0u64 }
+        let sel_set = sel_tok(std.ffi.cstr_static("setFrame:display:"))
+        if st.zoomed {
+            let restore = NsRect { x: st.zoom_x, y: st.zoom_y, w: st.zoom_w, h: st.zoom_h }
+            RawObjc.frame_void(f_msg, pv(st.window.raw), pv(sel_set), move restore, true)
+            let cur = sp.read()
+            cur.zoomed = false
+            sp.write(cur)
+            return 1u64
+        }
+        let frame = ns_rect_for_key(st.window.raw, std.ffi.cstr_static("frame"))
+        if !(frame.w > 1.0) || !(frame.h > 1.0) { return 0u64 }
+        let screen_raw = opt_p(MacGfx.msg_u64_0(f_msg, pv(st.window.raw), pv(sel_tok(std.ffi.cstr_static("screen")))))
+        let scr = if screen_raw != 0u64 { screen_raw } else { AppKit.main_screen(CLib.get_class(std.ffi.cstr_static("NSScreen"))) }
+        if scr == 0u64 { return 0u64 }
+        let visible = ns_rect_for_key(scr, std.ffi.cstr_static("visibleFrame"))
+        if !(visible.w > 1.0) || !(visible.h > 1.0) { return 0u64 }
+        st.zoom_x = frame.x
+        st.zoom_y = frame.y
+        st.zoom_w = frame.w
+        st.zoom_h = frame.h
+        st.zoomed = true
+        sp.write(st)
+        RawObjc.frame_void(f_msg, pv(st.window.raw), pv(sel_set), move visible, true)
+        1u64
+    }
+    }
+}
+NEWV11
 
 }
 
