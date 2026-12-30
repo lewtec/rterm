@@ -271,6 +271,161 @@ fn rterm_grid(metrics: ui.terminal.CellMetrics, w: f32, h: f32) -> vt.GridSize {
     ui.terminal.CellMetrics.grid_for(metrics, w, h)
 }
 
+fn term_gap_rgb(palette: vt.Palette, color: vt.Color, fallback: vt.Rgb) -> vt.Rgb {
+    match color {
+        .Default => fallback,
+        .Indexed(idx) => palette.get(.Palette(idx)),
+        .Rgb { r, g, b } => vt.Rgb { r, g, b },
+    }
+}
+
+fn term_gap_paint<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, rgb: vt.Rgb) {
+    if !(w > 0.0f32) || !(h > 0.0f32) { return }
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(x, y, w, h),
+        fill: ui.Color.srgb(rgb.r, rgb.g, rgb.b, 1.0f32),
+    })
+}
+
+/// Copy one edge row's background (default palette background + palette-resolved
+/// bg spans + reverse-default runs) into the vertical padding beside the grid.
+fn term_gap_paint_row<Msg>(
+    mut v: ui.View<Msg>,
+    row: vt.RowSnapshot,
+    cols: u64,
+    cw: f32,
+    full_w: f32,
+    y: f32,
+    h: f32,
+    palette: vt.Palette,
+    base_fg: vt.Rgb,
+    base_bg: vt.Rgb,
+) {
+    term_gap_paint(mut v, 0.0f32, y, full_w, h, base_bg)
+    let line_size = row.line_size
+    let is_dw = !(line_size is vt.LineSize.Single)
+    let step_cw = if is_dw { cw * 2.0f32 } else { cw }
+    let vis_cols = vt.line_size_effective_cols(cols, line_size)
+    if vis_cols == 0u64 { return }
+    for span in row.bg_spans {
+        if span.end_col > span.start_col && span.start_col < vis_cols {
+            let s_end = if span.end_col > vis_cols { vis_cols } else { span.end_col }
+            let x = span.start_col.to_f32() * step_cw
+            let w = (s_end - span.start_col).to_f32() * step_cw
+            let clamped_w = if x < full_w && x + w > full_w { full_w - x } else { w }
+            term_gap_paint(mut v, x, y, clamped_w, h, term_gap_rgb(palette, span.color, base_bg))
+        }
+    }
+    for run in row.runs {
+        if run.end_col > run.start_col && run.start_col < vis_cols
+            && run.style.has_attr(vt.ATTR_REVERSE) && (run.style.fg() is vt.Color.Default)
+        {
+            let r_end = if run.end_col > vis_cols { vis_cols } else { run.end_col }
+            let x = run.start_col.to_f32() * step_cw
+            let w = (r_end - run.start_col).to_f32() * step_cw
+            let clamped_w = if x < full_w && x + w > full_w { full_w - x } else { w }
+            term_gap_paint(mut v, x, y, clamped_w, h, base_fg)
+        }
+    }
+}
+
+/// Palette-resolved background color of one cell in an edge row (last column extension).
+fn term_gap_col_rgb(
+    row: vt.RowSnapshot,
+    col_index: u64,
+    cols: u64,
+    palette: vt.Palette,
+    base_fg: vt.Rgb,
+    base_bg: vt.Rgb,
+) -> vt.Rgb {
+    let line_size = row.line_size
+    let vis_cols = vt.line_size_effective_cols(cols, line_size)
+    let c = if col_index >= vis_cols {
+        if vis_cols == 0u64 { 0u64 } else { vis_cols - 1u64 }
+    } else {
+        col_index
+    }
+    let out = base_bg
+    for span in row.bg_spans {
+        if c >= span.start_col && c < span.end_col {
+            out = term_gap_rgb(palette, span.color, base_bg)
+        }
+    }
+    for run in row.runs {
+        if c >= run.start_col && c < run.end_col
+            && run.style.has_attr(vt.ATTR_REVERSE) && (run.style.fg() is vt.Color.Default)
+        {
+            out = base_fg
+        }
+    }
+    out
+}
+
+/// Fill the centered-grid padding with the terminal background colors instead of
+/// exposing the pane's dark backing. Vertical gaps repeat the first/last row's
+/// background; a horizontal remainder repeats the last column's background.
+fn draw_terminal_gap_fill<Msg>(pane: ui.terminal.PaneState, pane_w: f32, pane_h: f32, mut v: ui.View<Msg>) {
+    let rows = pane.snap.rows.len()
+    let cols = pane.snap.size.cols
+    if rows == 0u64 || cols == 0u64 { return }
+    let cw = pane.metrics.cell_w
+    let ch = pane.metrics.cell_h
+    if !std.f32.is_finite(cw) || !(cw > 0.0f32) || !std.f32.is_finite(ch) || !(ch > 0.0f32)
+        || !std.f32.is_finite(pane_w) || !(pane_w > 0.0f32) || !std.f32.is_finite(pane_h) || !(pane_h > 0.0f32)
+    {
+        return
+    }
+    let pad_x = if std.f32.is_finite(pane.metrics.pad_x) && pane.metrics.pad_x > 0.0f32 { pane.metrics.pad_x } else { 0.0f32 }
+    let pad_y = if std.f32.is_finite(pane.metrics.pad_y) && pane.metrics.pad_y > 0.0f32 { pane.metrics.pad_y } else { 0.0f32 }
+    let grid_w = cols.to_f32() * cw
+    let grid_h = rows.to_f32() * ch
+    let top_h = if pad_y < pane_h { pad_y } else { pane_h }
+    let grid_bottom = pad_y + grid_h
+    let bottom_y = if grid_bottom < pane_h { grid_bottom } else { pane_h }
+    let bottom_h = pane_h - bottom_y
+    let grid_right = pad_x + grid_w
+    let right_x = if grid_right < pane_w { grid_right } else { pane_w }
+    let right_w = pane_w - right_x
+    if top_h <= 0.01f32 && bottom_h <= 0.01f32 && right_w <= 0.01f32 { return }
+    let palette = pane.snap_palette
+    let eff_fg = palette.get(.Foreground)
+    let eff_bg = palette.get(.Background)
+    let global_reverse = pane.snap_reverse_video
+    let base_fg = if global_reverse { eff_bg } else { eff_fg }
+    let base_bg = if global_reverse { eff_fg } else { eff_bg }
+    v.col("term_gap_fill", ui.Box.fill(), |mut v| {
+        v.decorative()
+        if top_h > 0.01f32 {
+            let first = pane.snap.rows[0]
+            term_gap_paint_row(mut v, first, cols, cw, pane_w, 0.0f32, top_h, palette, base_fg, base_bg)
+            if right_w > 0.01f32 {
+                let rgb = term_gap_col_rgb(first, cols - 1u64, cols, palette, base_fg, base_bg)
+                term_gap_paint(mut v, right_x, 0.0f32, right_w, top_h, rgb)
+            }
+        }
+        if bottom_h > 0.01f32 {
+            let last = pane.snap.rows[rows - 1u64]
+            term_gap_paint_row(mut v, last, cols, cw, pane_w, bottom_y, bottom_h, palette, base_fg, base_bg)
+            if right_w > 0.01f32 {
+                let rgb = term_gap_col_rgb(last, cols - 1u64, cols, palette, base_fg, base_bg)
+                term_gap_paint(mut v, right_x, bottom_y, right_w, bottom_h, rgb)
+            }
+        }
+        if right_w > 0.01f32 {
+            let r = 0u64
+            while r < rows {
+                let y = pad_y + r.to_f32() * ch
+                if y < pane_h {
+                    let rgb = term_gap_col_rgb(pane.snap.rows[r], cols - 1u64, cols, palette, base_fg, base_bg)
+                    let h = if y + ch > pane_h { pane_h - y } else { ch }
+                    term_gap_paint(mut v, right_x, y, right_w, h, rgb)
+                }
+                r += 1u64
+            }
+        }
+    })
+}
+
 fn pane_focus_id() -> ui.Id {
     ui.key("root").child("main").child("pane_area").child("pane_stack").child("pane_host")
 }
@@ -2359,8 +2514,9 @@ fn draw_pane_area(mut state: RtermUi, mut v: ui.View<Msg>) {
             }
             v.stack("pane_stack", ui.Box.fill(), |mut v| {
                 if state.live is .Some(entry) {
-                    v.col("pane_host", ui.Box.fill(), |mut v| {
+                    v.stack("pane_host", ui.Box.fill(), |mut v| {
                         ui.terminal.view_pane(entry.pane, mut v)
+                        draw_terminal_gap_fill(entry.pane, view_w, pane_h, mut v)
                     })
                     v.on_input(|move e| pane_input_reply(move e))
                 }

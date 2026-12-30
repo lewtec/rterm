@@ -31,7 +31,8 @@ my $marker_v11 = "// rterm mac-host patch v11";
 my $marker_v12 = "// rterm mac-host patch v12";
 my $marker_v13 = "// rterm mac-host patch v13";
 my $marker_v14 = "// rterm mac-host patch v14";
-if (index($src, $marker_v14) >= 0) {
+my $marker_v15 = "// rterm mac-host patch v15";
+if (index($src, $marker_v15) >= 0) {
     exit 0;
 }
 
@@ -2166,6 +2167,33 @@ OLDV14
         if host == 0u64 { return 0u64 }
         let _ = pump_events(host)
 NEWV14
+
+}
+
+# v15: do not let AppKit scale the previous rendered frame (header included) to
+# the new view bounds, and disable the native resizable style so edge drags stay
+# on our non-blocking custom resize path where every size change renders the app.
+if (index($src, $marker_v15) < 0) {
+
+replace_once(<<'OLDV15', <<'NEWV15', 'v15 marker');
+// rterm mac-host patch v14: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging, scroll and live edge resize.
+OLDV15
+// rterm mac-host patch v15: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging, scroll and custom-only edge resize without frame scaling.
+NEWV15
+
+replace_once(<<'OLDV15', <<'NEWV15', 'v15 disable native resizable style mask');
+std.ffi.CULong.from_u64(32783u64), std.ffi.CULong.from_u64(2u64), 0i32))
+OLDV15
+std.ffi.CULong.from_u64(32775u64), std.ffi.CULong.from_u64(2u64), 0i32))
+NEWV15
+
+replace_once(<<'OLDV15', <<'NEWV15', 'v15 image view never scales stale frame');
+        AppKit.set_image_scaling(view, 3u64)
+        AppKit.set_image_alignment(view, 2u64)
+OLDV15
+        AppKit.set_image_scaling(view, 2u64)
+        AppKit.set_image_alignment(view, 2u64)
+NEWV15
 
 }
 
