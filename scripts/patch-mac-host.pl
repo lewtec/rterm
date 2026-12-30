@@ -17,8 +17,9 @@ open my $in, '<:raw', $path or die "cannot read $path: $!\n";
 my $src = do { local $/; <$in> };
 close $in;
 
-my $marker = "// rterm mac-host patch v1";
-if (index($src, $marker) >= 0) {
+my $marker_v1 = "// rterm mac-host patch v1";
+my $marker_v2 = "// rterm mac-host patch v2";
+if (index($src, $marker_v2) >= 0) {
     exit 0;
 }
 
@@ -31,7 +32,9 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-replace_once(<<'OLD', <<'NEW', 'marker');
+if (index($src, $marker_v1) < 0) {
+
+replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
 
 // Pure-Blood macOS WindowHost backend: no C/Objective-C host sources and no SDK headers.
@@ -337,6 +340,43 @@ replace_once(<<'OLD', <<'NEW', 'tbd pool push');
     symbols: [ _OBJC_EHTYPE_id, _objc_msgSend, _objc_getClass, _sel_registerName, _objc_autoreleasePoolPop, _objc_begin_catch, _objc_end_catch, _objc_release, _objc_retain ]
 OLD
     symbols: [ _OBJC_EHTYPE_id, _objc_msgSend, _objc_getClass, _sel_registerName, _objc_autoreleasePoolPush, _objc_autoreleasePoolPop, _objc_begin_catch, _objc_end_catch, _objc_release, _objc_retain ]
+NEW
+
+}
+
+# v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
+# like Cmd+1 or Ctrl+2 survive modifier-translated characters.
+replace_once(<<'OLD', <<'NEW', 'v2 marker');
+// rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
+OLD
+// rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
+NEW
+
+replace_once(<<'OLD', <<'NEW', 'event_text_scalar chord selector');
+fn event_text_scalar(host: u64, ev: u64) -> u32 needs { std.Unsafe, MacGfx, CLib } {
+    if host == 0u64 { return 0u32 }
+    let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+    let st = sp.read()
+    if st.render == 0u64 { return 0u32 }
+    let rs = read_render(st.render)
+    if rs.f_msg == 0u64 || rs.sel_characters == 0u64 || rs.sel_utf8_string == 0u64 { return 0u32 }
+    let ns = opt_p(MacGfx.msg_u64_0(rs.f_msg, pv(ev), pv(rs.sel_characters)))
+OLD
+fn event_text_scalar(host: u64, ev: u64) -> u32 needs { std.Unsafe, MacGfx, CLib, AppKit } {
+    if host == 0u64 { return 0u32 }
+    let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+    let st = sp.read()
+    if st.render == 0u64 { return 0u32 }
+    let rs = read_render(st.render)
+    if rs.f_msg == 0u64 || rs.sel_characters == 0u64 || rs.sel_utf8_string == 0u64 { return 0u32 }
+    let raw_flags = AppKit.ev_mods(ObjcId { raw: ev })
+    let chord = ((raw_flags >> 20u64) & 1u64) != 0u64 || ((raw_flags >> 18u64) & 1u64) != 0u64
+    let chars_sel = if chord {
+        sel_tok(std.ffi.cstr_static("charactersIgnoringModifiers"))
+    } else {
+        rs.sel_characters
+    }
+    let ns = opt_p(MacGfx.msg_u64_0(rs.f_msg, pv(ev), pv(chars_sel)))
 NEW
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";

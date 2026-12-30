@@ -68,7 +68,7 @@ Not wired in this port yet: image-only clipboard paste/upload, fill-screen toggl
 | ⌘⇧N | Add place |
 | ⌘R | Reconnect the selected place |
 
-On Linux the host's primary modifier is used for `⌘`.
+Tab selection also accepts Ctrl+1 … Ctrl+0 on every platform. On Linux, Super is `⌘`.
 
 One window only. Splits belong to herdr or tmux on the destination.
 

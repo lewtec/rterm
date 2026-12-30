@@ -46,6 +46,13 @@ pub enum Msg {
         repeat: bool,
     },
     PaneText(str),
+    PaneFocus(bool),
+    PaneComposing { text: str, caret: u64 },
+    PanePointerMove { x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    PanePointerDown { button: u8, clicks: u32, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    PanePointerUp { button: u8, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    PaneWheel { dy: f32, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    FocusPane,
     EditorUser(str),
     EditorHost(str),
     EditorSession(str),
@@ -94,6 +101,8 @@ pub struct RtermUi {
     pub last_view_h: f32,
     pub last_fs_poll_ns: u64,
     pub last_log_poll_ns: u64,
+    pub want_focus_pane: bool,
+    pub wheel_accum_y: f32,
 }
 
 pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
@@ -116,8 +125,24 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         last_view_h: 0.0f32,
         last_fs_poll_ns: 0u64,
         last_log_poll_ns: 0u64,
+        want_focus_pane: true,
+        wheel_accum_y: 0.0f32,
     }
     ui
+}
+
+fn pane_focus_id() -> ui.Id {
+    ui.key("root").child("main").child("pane_area").child("pane_stack").child("pane_host")
+}
+
+fn pane_can_focus(state: RtermUi) -> bool {
+    if state.store.editor is .Some(_) || state.new_session_open || state.show_routes || state.show_more {
+        return false
+    }
+    match state.live {
+        .Some(entry) => state.store.selected_id == .Some(entry.place_id),
+        .None => false,
+    }
 }
 
 fn close_entry(move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
@@ -258,6 +283,8 @@ fn attach_place(
     state.last_view_h = 0.0f32
     state.pending_resize = false
     state.last_log_poll_ns = 0u64
+    state.want_focus_pane = true
+    state.wheel_accum_y = 0.0f32
     state.notice = .None
 }
 
@@ -276,6 +303,34 @@ fn send_actions(
             },
             .CopyText(_) | .OpenLink(_) | .RequestPaste | .Bell | .TitleChanged(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => (),
         }
+    }
+}
+
+priv fn pane_mods(shift: bool, alt: bool, ctrl: bool, super_key: bool) -> vt.KeyMods {
+    vt.KeyMods {
+        shift,
+        alt,
+        ctrl,
+        super_key,
+        caps_lock: false,
+        num_lock: false,
+        alt_side: vt.KeySide.Either,
+    }
+}
+
+fn pane_cell(state: RtermUi, x: f32, y: f32) -> (u64, u64) {
+    let metrics = ui.terminal.CellMetrics.default_mono()
+    let size = ui.terminal.CellMetrics.grid_for(metrics, state.last_view_w, state.last_view_h)
+    ui.terminal.CellMetrics.hit_cell(metrics, x, y, size)
+}
+
+fn vt_button(button: u8) -> vt.MouseButton {
+    if button == 1u8 {
+        vt.MouseButton.Right
+    } else if button == 2u8 {
+        vt.MouseButton.Middle
+    } else {
+        vt.MouseButton.Left
     }
 }
 
@@ -317,16 +372,23 @@ fn poll_live(mut state: RtermUi) -> bool needs {
     let now_ns = std.sys.Clock.now()
     if state.pending_resize {
         state.pending_resize = false
+        // Apply window resizes immediately instead of waiting out the pane's 50 ms
+        // coalescing debounce, so live resize keeps the terminal reflowed every frame.
+        let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.handle_input(
             ui.terminal.PaneInput.Resize {
                 width_pt: state.pending_width,
                 height_pt: state.pending_height,
             },
-            now_ns,
+            resize_now,
             mut resize_actions,
         )
         send_actions(mut entry.session, move resize_actions)
+        let resize_tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        entry.pane.tick(now_ns, mut resize_tick_actions)
+        send_actions(mut entry.session, move resize_tick_actions)
+        entry.pane.flush_snapshot()
         changed = true
     }
     std.bytes.Bytes.clear(mut state.rx)
@@ -556,10 +618,12 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         .ToggleRoutes => {
             state.show_more = false
             state.show_routes = !state.show_routes
+            if !state.show_routes { state.want_focus_pane = true }
         },
         .ToggleMore => {
             state.show_routes = false
             state.show_more = !state.show_more
+            if !state.show_more { state.want_focus_pane = true }
         },
         .UseRoute(index) => {
             if state.store.selected_place() is .Some(selected) {
@@ -576,15 +640,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         },
         .PaneKey { code, shift, alt, ctrl, super_key, repeat } => {
             let now_ns = std.sys.Clock.now()
-            let mods = vt.KeyMods {
-                shift,
-                alt,
-                ctrl,
-                super_key,
-                caps_lock: false,
-                num_lock: false,
-                alt_side: vt.KeySide.Either,
-            }
+            let mods = pane_mods(shift, alt, ctrl, super_key)
             let action = if repeat { vt.KeyAction.Repeat } else { vt.KeyAction.Press }
             let key = match code {
                 .Char(ch) => vt.Key.Char(ch),
@@ -615,6 +671,99 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                 ui.terminal.PaneInput.Commit { text, composed: false, repeat: false },
                 now_ns,
             )
+        },
+        .PaneFocus(focused) => {
+            let now_ns = std.sys.Clock.now()
+            dispatch_pane_input(mut state, ui.terminal.PaneInput.Focus(focused), now_ns)
+        },
+        .PaneComposing { text, caret } => {
+            let now_ns = std.sys.Clock.now()
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.Preedit { text, cursor: caret },
+                now_ns,
+            )
+        },
+        .PanePointerMove { x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let (col, row) = pane_cell(state, x, y)
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.PointerMove {
+                    col,
+                    row,
+                    x_pt: x,
+                    y_pt: y,
+                    mods: pane_mods(shift, alt, ctrl, super_key),
+                },
+                now_ns,
+            )
+        },
+        .PanePointerDown { button, clicks, x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let (col, row) = pane_cell(state, x, y)
+            let kind = if clicks >= 3u32 {
+                ui.terminal.ClickKind.Triple
+            } else if clicks == 2u32 {
+                ui.terminal.ClickKind.Double
+            } else {
+                ui.terminal.ClickKind.Single
+            }
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.PointerDown {
+                    button: vt_button(button),
+                    col,
+                    row,
+                    x_pt: x,
+                    y_pt: y,
+                    clicks: kind,
+                    mods: pane_mods(shift, alt, ctrl, super_key),
+                },
+                now_ns,
+            )
+        },
+        .PanePointerUp { button, x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let (col, row) = pane_cell(state, x, y)
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.PointerUp {
+                    button: vt_button(button),
+                    col,
+                    row,
+                    x_pt: x,
+                    y_pt: y,
+                    mods: pane_mods(shift, alt, ctrl, super_key),
+                },
+                now_ns,
+            )
+        },
+        .PaneWheel { dy, x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let cell_h = 18.0f32
+            let total = state.wheel_accum_y + dy / cell_h
+            let whole = std.f32.trunc(total)
+            state.wheel_accum_y = total - whole
+            let delta_lines = whole.to_i64()
+            if delta_lines != 0i64 {
+                let (col, row) = pane_cell(state, x, y)
+                dispatch_pane_input(
+                    mut state,
+                    ui.terminal.PaneInput.Scroll {
+                        delta_lines,
+                        mods: pane_mods(shift, alt, ctrl, super_key),
+                        col,
+                        row,
+                        x_pt: x,
+                        y_pt: y,
+                    },
+                    now_ns,
+                )
+            }
+        },
+        .FocusPane => {
+            state.want_focus_pane = true
         },
         .EditorUser(text) => update_editor_field(mut state, 0u8, text),
         .EditorHost(text) => update_editor_field(mut state, 1u8, text),
@@ -669,9 +818,11 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.show_routes = false
             state.show_more = false
             attach_place(mut state, .None)
+            state.want_focus_pane = true
         },
         .EditorCancel => {
             state.store.editor = .None
+            state.want_focus_pane = true
         },
         .NewSessionOpen => {
             state.show_more = false
@@ -701,9 +852,11 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                 },
                 .None => state.new_session_open = false,
             }
+            state.want_focus_pane = true
         },
         .NewSessionCancel => {
             state.new_session_open = false
+            state.want_focus_pane = true
         },
     }
 }
@@ -734,23 +887,90 @@ fn key_code(key: ui.KeyIn) -> KeyCode {
 fn pane_input_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
     let shift = e.mods.shift
     let alt = e.mods.opt
-    let primary = e.mods.cmd
-    let secondary = e.mods.ctrl
-    let is_mac = std.os.target() is .MacOs
-    let ctrl = if is_mac { secondary } else { primary }
-    let super_key = if is_mac { primary } else { secondary }
+    let ctrl = e.mods.ctrl
+    let super_key = e.mods.cmd
     match e.kind {
-        .Down { .. } => .Send(Msg.Poll),
-        .Focus => .Send(Msg.Poll),
-        .Text { text } => .Send(Msg.PaneText(text)),
-        .Key { key, repeat } => .Send(Msg.PaneKey {
-            code: key_code(key),
+        .Down { button, clicks } => {
+            let code: u8 = match button {
+                .Left => 0u8,
+                .Right => 1u8,
+                .Middle => 2u8,
+            }
+            .Send(Msg.PanePointerDown {
+                button: code,
+                clicks,
+                x: e.x,
+                y: e.y,
+                shift,
+                alt,
+                ctrl,
+                super_key,
+            })
+        },
+        .Up { button } => {
+            let code: u8 = match button {
+                .Left => 0u8,
+                .Right => 1u8,
+                .Middle => 2u8,
+            }
+            .Send(Msg.PanePointerUp {
+                button: code,
+                x: e.x,
+                y: e.y,
+                shift,
+                alt,
+                ctrl,
+                super_key,
+            })
+        },
+        .Move => .Send(Msg.PanePointerMove {
+            x: e.x,
+            y: e.y,
             shift,
             alt,
             ctrl,
             super_key,
-            repeat,
         }),
+        .Wheel { dy, .. } => .Send(Msg.PaneWheel {
+            dy,
+            x: e.x,
+            y: e.y,
+            shift,
+            alt,
+            ctrl,
+            super_key,
+        }),
+        .Focus => .Send(Msg.PaneFocus(true)),
+        .Blur => .Send(Msg.PaneFocus(false)),
+        .Text { text } => .Send(Msg.PaneText(text)),
+        .Composing { text, caret } => .Send(Msg.PaneComposing { text, caret }),
+        .Key { key, repeat } => {
+            // Let window shortcuts (tab selection, new session, reconnect) win over the
+            // focused terminal's on_input handler, which otherwise receives every key.
+            if !repeat && !alt {
+                match key {
+                    .Char { ch } => {
+                        let is_digit = ch >= 48u32 && ch <= 57u32
+                        if is_digit && !shift && (e.mods.cmd || e.mods.ctrl) {
+                            return .Pass
+                        }
+                        if e.mods.cmd && !e.mods.ctrl {
+                            if !shift && (ch == 110u32 || ch == 114u32) { return .Pass }
+                            if shift && ch == 110u32 { return .Pass }
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            .Send(Msg.PaneKey {
+                code: key_code(key),
+                shift,
+                alt,
+                ctrl,
+                super_key,
+                repeat,
+            })
+        },
         _ => .Pass,
     }
 }
@@ -1015,9 +1235,13 @@ fn draw_progress_card(state: RtermUi, id: std.Uuid, mut v: ui.View<Msg>) {
     v.col("progress_card", ui.Box { style: card_st, w: .Fixed { pt: 340.0 }, h: .Hug, gap: 6.0 }, |mut v| {
         v.text("progress_headline", progress.headline(), head_st)
         let crumbs = progress.crumbs()
-        for index in 0u64..crumbs.len() {
-            let key = "crumb_$index"
-            v.text_box(key, crumbs[index], .Fill, .Hug, crumb_st)
+        if crumbs.len() > 0u64 {
+            v.col("progress_crumbs", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, |mut v| {
+                for index in 0u64..crumbs.len() {
+                    let key = "crumb_$index"
+                    v.text_box(key, crumbs[index], .Fill, .Fixed { pt: 16.0 }, crumb_st)
+                }
+            })
         }
     })
 }
@@ -1132,10 +1356,12 @@ fn draw_main(mut state: RtermUi, mut v: ui.View<Msg>) {
     for index in 0u64..9u64 {
         let ch: u32 = (49u64 + index).to_u32()
         v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.Select(index))
+        v.key(.Char { ch }, ui.Mods { ctrl: true }, Msg.Select(index))
     }
     v.key(.Char { ch: 48u32 }, ui.Mods { cmd: true }, Msg.Select(9u64))
+    v.key(.Char { ch: 48u32 }, ui.Mods { ctrl: true }, Msg.Select(9u64))
     v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.NewSessionOpen)
-    v.key(.Char { ch: 78u32 }, ui.Mods { cmd: true, shift: true }, Msg.AddPlace)
+    v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true, shift: true }, Msg.AddPlace)
     v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.Reconnect)
     v.col("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         draw_header(state, mut v)
@@ -1585,7 +1811,7 @@ fn draw_runner(_id: ui.app.Main, handle: u64, mut v: ui.View<Msg>) {
 fn on_runner(
     mut handle: u64,
     move m: Msg,
-    mut _cmds: ui.Cmds<Msg>,
+    mut cmds: ui.Cmds<Msg>,
 ) needs {
     pty.PtySys,
     std.os.Libc,
@@ -1598,7 +1824,12 @@ fn on_runner(
 } {
     let state = std.hot.box_take<RtermUi>(handle)
     on_ui(mut state, move m)
+    let should_focus = state.want_focus_pane && pane_can_focus(state)
+    if should_focus { state.want_focus_pane = false }
     std.hot.box_put<RtermUi>(handle, move state)
+    if should_focus {
+        cmds.focus(pane_focus_id())
+    }
 }
 
 pub fn run_ui(handle: u64) -> u8 needs {
@@ -1629,6 +1860,9 @@ pub fn run_ui(handle: u64) -> u8 needs {
                 return 2u8
             }
             opened = true
+            // Put keyboard focus into the terminal as soon as the window is laid out.
+            let _ = r.send(mut state, ui.app.MAIN, Msg.FocusPane, on_runner)
+            r.invalidate(ui.app.MAIN)
         }
     }
     0u8
