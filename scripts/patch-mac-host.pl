@@ -26,7 +26,8 @@ my $marker_v6 = "// rterm mac-host patch v6";
 my $marker_v7 = "// rterm mac-host patch v7";
 my $marker_v8 = "// rterm mac-host patch v8";
 my $marker_v9 = "// rterm mac-host patch v9";
-if (index($src, $marker_v9) >= 0) {
+my $marker_v10 = "// rterm mac-host patch v10";
+if (index($src, $marker_v10) >= 0) {
     exit 0;
 }
 
@@ -39,7 +40,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -353,7 +354,7 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
@@ -392,7 +393,7 @@ NEW
 
 # v3: do not hand already-translated key events to AppKit, which beeps for
 # unhandled Return/Enter keyDowns in the key window.
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v3 marker');
 // rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
@@ -414,7 +415,7 @@ NEW
 
 }
 
-if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 # v4: emit EV_QUIT when the user closes the last window so the process exits.
 replace_once(<<'OLD', <<'NEW', 'v4 marker');
@@ -455,7 +456,7 @@ NEW
 
 }
 
-if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 # v5: render uploaded RGBA images (real app icon) through CoreGraphics.
 replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
@@ -664,7 +665,7 @@ NEWV5
 
 }
 
-if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 # v6: two-layer rendering (base then overlay), draw bands, and frosted backdrop blur.
 replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
@@ -959,7 +960,7 @@ NEWV6
 
 }
 
-if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 # v7: keep multiple uploaded images (app icon + UI icon pack) simultaneously.
 replace_once(<<'OLDV7', <<'NEWV7', 'v7 marker');
@@ -1177,7 +1178,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0) {
+if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 # v8: honor WindowHost.font on the monospace slot via CTFontCreateWithName.
 replace_once(<<'OLDV8', <<'NEWV8', 'v8 marker');
@@ -1422,7 +1423,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v9) < 0) {
+if (index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0) {
 
 # v9: real NSPasteboard clipboard read/write through AppKit selectors.
 replace_once(<<'OLDV9', <<'NEWV9', 'v9 marker');
@@ -1504,6 +1505,125 @@ pub fn clipboard_write(host: u64, text: [u8]) -> u64 {
     }
 }
 NEWV9
+
+}
+
+# v10: frameless full-size content window with hidden native traffic lights and
+# custom header controls (minimize/zoom/move) driven by rterm's WindowChrome service.
+if (index($src, $marker_v10) < 0) {
+
+replace_once(<<'OLDV10', <<'NEWV10', 'v10 marker');
+// rterm mac-host patch v9: resize, chords, icon pack images, layers, blur, custom mono font and clipboard.
+OLDV10
+// rterm mac-host patch v10: resize, chords, icon pack images, layers, blur, custom mono font, clipboard and frameless chrome.
+NEWV10
+
+replace_once(<<'OLDV10', <<'NEWV10', 'v10 AppKit chrome selectors');
+    @objc("lengthOfBytesUsingEncoding:") fn length_of_bytes(s: ObjcId, enc: u64) -> u64;
+}
+OLDV10
+    @objc("lengthOfBytesUsingEncoding:") fn length_of_bytes(s: ObjcId, enc: u64) -> u64;
+    @objc("standardWindowButton:") fn standard_button(win: ObjcId, kind: u64) -> u64;
+    @objc("setHidden:") fn set_hidden(obj: ObjcId, hidden: bool);
+    @objc("setTitlebarAppearsTransparent:") fn set_titlebar_transparent(win: ObjcId, value: bool);
+    @objc("setTitleVisibility:") fn set_title_visibility(win: ObjcId, value: i64);
+    @objc("miniaturize:") fn miniaturize(win: ObjcId, sender: ObjcId);
+    @objc("zoom:") fn zoom(win: ObjcId, sender: ObjcId);
+}
+NEWV10
+
+replace_once(<<'OLDV10', <<'NEWV10', 'v10 RawObjc point/rect helpers');
+    @indirect fn size_void(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, w: f64, h: f64);
+}
+OLDV10
+    @indirect fn size_void(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, w: f64, h: f64);
+    @indirect fn point_void(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, x: f64, y: f64);
+}
+NEWV10
+
+replace_once(<<'OLDV10', <<'NEWV10', 'v10 frameless open window');
+        let win_raw = opt_p(RawObjc.rect_u64_a(msg_send, pv(win_obj.raw), pv(sel_tok(std.ffi.cstr_static("initWithContentRect:styleMask:backing:defer:"))), 80.0, 80.0, wf, hf, std.ffi.CULong.from_u64(15u64), std.ffi.CULong.from_u64(2u64), 0i32))
+        let win = ObjcId { raw: win_raw }
+        let tc = std.ffi.CStr.from_bytes(title) catch { std.Malformed { .. } => std.ffi.cstr_static("App") }
+        AppKit.set_title(win, AppKit.nsstring(CLib.get_class(std.ffi.cstr_static("NSString")), tc))
+OLDV10
+        let win_raw = opt_p(RawObjc.rect_u64_a(msg_send, pv(win_obj.raw), pv(sel_tok(std.ffi.cstr_static("initWithContentRect:styleMask:backing:defer:"))), 80.0, 80.0, wf, hf, std.ffi.CULong.from_u64(32783u64), std.ffi.CULong.from_u64(2u64), 0i32))
+        let win = ObjcId { raw: win_raw }
+        let tc = std.ffi.CStr.from_bytes(title) catch { std.Malformed { .. } => std.ffi.cstr_static("App") }
+        AppKit.set_title(win, AppKit.nsstring(CLib.get_class(std.ffi.cstr_static("NSString")), tc))
+        AppKit.set_titlebar_transparent(win, true)
+        AppKit.set_title_visibility(win, 1i64)
+        let wb0 = AppKit.standard_button(win, 0u64)
+        if wb0 != 0u64 { AppKit.set_hidden(ObjcId { raw: wb0 }, true) }
+        let wb1 = AppKit.standard_button(win, 1u64)
+        if wb1 != 0u64 { AppKit.set_hidden(ObjcId { raw: wb1 }, true) }
+        let wb2 = AppKit.standard_button(win, 2u64)
+        if wb2 != 0u64 { AppKit.set_hidden(ObjcId { raw: wb2 }, true) }
+NEWV10
+
+replace_once(<<'OLDV10', <<'NEWV10', 'v10 window chrome bindings');
+@c_fn("blood_ui_toggle_fullscreen")
+pub fn toggle_fullscreen(host: u64) -> u64 { let _ = host; 0u64 }
+OLDV10
+@c_fn("blood_ui_toggle_fullscreen")
+pub fn toggle_fullscreen(host: u64) -> u64 { let _ = host; 0u64 }
+@c_fn("blood_ui_window_minimize")
+pub fn window_minimize(host: u64) -> u64 {
+    provide { std.Unsafe, CLib, AppKit } {
+        if host == 0u64 { return 0u64 }
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.closed != 0u32 { return 0u64 }
+        AppKit.miniaturize(st.window, st.window)
+        1u64
+    }
+}
+@c_fn("blood_ui_window_zoom")
+pub fn window_zoom(host: u64) -> u64 {
+    provide { std.Unsafe, CLib, AppKit } {
+        if host == 0u64 { return 0u64 }
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.closed != 0u32 { return 0u64 }
+        AppKit.zoom(st.window, st.window)
+        1u64
+    }
+}
+@c_fn("blood_ui_window_move_by")
+pub fn window_move_by(host: u64, dx: f32, dy: f32) -> u64 {
+    provide { std.Unsafe } {
+    provide { CLib, AppKit, MacGfx, RawObjc } {
+        if host == 0u64 || !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return 0u64 }
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.closed != 0u32 || st.window.raw == 0u64 { return 0u64 }
+        let f_msg = raw_msg_send()
+        if f_msg == 0u64 { return 0u64 }
+        let scratch = cmalloc(32u64)
+        if scratch.raw() == 0u64 { return 0u64 }
+        let key = AppKit.nsstring(CLib.get_class(std.ffi.cstr_static("NSString")), std.ffi.cstr_static("frame"))
+        let sel_vk = sel_tok(std.ffi.cstr_static("valueForKey:"))
+        let sel_gv = sel_tok(std.ffi.cstr_static("getValue:size:"))
+        let val = opt_p(MacGfx.msg_obj_1(f_msg, pv(st.window.raw), pv(sel_vk), pv(key.raw)))
+        if val == 0u64 {
+            free_raw(scratch.raw())
+            return 0u64
+        }
+        MacGfx.msg_value_get(f_msg, pv(val), pv(sel_gv), m_at<()>(scratch.raw()), std.ffi.CULong.from_u64(32u64))
+        let frame = m_at<NsRect>(scratch.raw()).read()
+        free_raw(scratch.raw())
+        RawObjc.point_void(f_msg, pv(st.window.raw), pv(sel_tok(std.ffi.cstr_static("setFrameOrigin:"))), frame.x + dx.to_f64(), frame.y - dy.to_f64())
+        1u64
+    }
+    }
+}
+NEWV10
 
 }
 

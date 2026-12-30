@@ -16,6 +16,7 @@ pub fn main() -> u8 {
         pty.PtySys,
         ui.terminal.KittyTransferSys,
         ui.WindowHost,
+        rterm.app.WindowChrome,
         std.tasks.Tasks = std.tasks.PoolTasks,
     } {
         std.sys.Process.ignore_sigpipe()

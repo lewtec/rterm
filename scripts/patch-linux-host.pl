@@ -20,7 +20,8 @@ my $marker_v2 = "// rterm linux-host patch v2";
 my $marker_v3 = "// rterm linux-host patch v3";
 my $marker_v4 = "// rterm linux-host patch v4";
 my $marker_v5 = "// rterm linux-host patch v5";
-if (index($src, $marker_v5) >= 0) {
+my $marker_v6 = "// rterm linux-host patch v6";
+if (index($src, $marker_v6) >= 0) {
     exit 0;
 }
 
@@ -33,7 +34,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker');
     r##"namespace bloody_linux_ffi
@@ -76,7 +77,7 @@ NEW
 
 # v2: two-layer rendering (base then overlay) with draw bands and QUAD_FROST
 # backdrop blur, matching ui.engine's frame contract on the pure-Blood Cairo host.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm linux-host patch v1: printable fallback for Ctrl/Super chords.
@@ -413,7 +414,7 @@ NEW
 
 }
 
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
 
 # v3: keep enough image slots for the app icon and the UI icon pack.
 replace_once(<<'OLDV3', <<'NEWV3', 'v3 marker');
@@ -430,7 +431,7 @@ NEWV3
 
 }
 
-if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
 
 # v4: honor WindowHost.font on the monospace slot for custom terminal fonts.
 replace_once(<<'OLDV4', <<'NEWV4', 'v4 marker');
@@ -552,7 +553,7 @@ NEWV4
 
 }
 
-if (index($src, $marker_v5) < 0) {
+if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
 
 # v5: real X11 CLIPBOARD/PRIMARY selection read/write for terminal and field copy/paste.
 replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
@@ -977,6 +978,231 @@ pub fn clipboard_write(host: u64, text: [u8]) -> u64 {
     }
 }
 NEWV5
+
+}
+
+# v6: borderless X11 window with custom header minimize/zoom/move support.
+if (index($src, $marker_v6) < 0) {
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
+// rterm linux-host patch v5: printable chords, layers, blur, images, custom mono font and X11 clipboard.
+OLDV6
+// rterm linux-host patch v6: printable chords, layers, blur, images, custom mono font, X11 clipboard and frameless chrome.
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 HostState geometry fields');
+    pub atom_prop: u64,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+OLDV6
+    pub atom_prop: u64,
+    pub win_x: i32,
+    pub win_y: i32,
+    pub win_w: u32,
+    pub win_h: u32,
+    pub zoomed: bool,
+    pub restore_x: i32,
+    pub restore_y: i32,
+    pub restore_w: u32,
+    pub restore_h: u32,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 empty_host geometry fields');
+        atom_prop: 0u64,
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+OLDV6
+        atom_prop: 0u64,
+        win_x: 0i32,
+        win_y: 0i32,
+        win_w: 0u32,
+        win_h: 0u32,
+        zoomed: false,
+        restore_x: 0i32,
+        restore_y: 0i32,
+        restore_w: 0u32,
+        restore_h: 0u32,
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 XCall chrome bindings');
+    @indirect fn xfree(fp: u64, p: std.ffi.MutPtr<()>) -> i32;
+}
+OLDV6
+    @indirect fn xfree(fp: u64, p: std.ffi.MutPtr<()>) -> i32;
+    @indirect fn move_window(fp: u64, display: std.ffi.MutPtr<()>, win: std.ffi.CULong, x: i32, y: i32) -> i32;
+    @indirect fn iconify_window(fp: u64, display: std.ffi.MutPtr<()>, win: std.ffi.CULong, screen: i32) -> i32;
+    @indirect fn get_geometry(fp: u64, display: std.ffi.MutPtr<()>, drawable: std.ffi.CULong, root: std.ffi.MutPtr<XWordCell>, x: std.ffi.MutPtr<i32>, y: std.ffi.MutPtr<i32>, width: std.ffi.MutPtr<u32>, height: std.ffi.MutPtr<u32>, border: std.ffi.MutPtr<u32>, depth: std.ffi.MutPtr<u32>) -> i32;
+}
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 XCall chrome slots');
+const F_XFREE: u64 = 96u64
+OLDV6
+const F_XFREE: u64 = 96u64
+const F_XMOVE: u64 = 97u64
+const F_XICONIFY: u64 = 98u64
+const F_XGEOM: u64 = 99u64
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 load X11 chrome symbols');
+        && load_fn(host, lib, F_XFREE, std.ffi.cstr_static("XFree"))
+}
+OLDV6
+        && load_fn(host, lib, F_XFREE, std.ffi.cstr_static("XFree"))
+        && load_fn(host, lib, F_XMOVE, std.ffi.cstr_static("XMoveWindow"))
+        && load_fn(host, lib, F_XICONIFY, std.ffi.cstr_static("XIconifyWindow"))
+        && load_fn(host, lib, F_XGEOM, std.ffi.cstr_static("XGetGeometry"))
+}
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 setup_host borderless and geometry');
+    st.atom_prop = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("RTERM_CLIPBOARD"), 0i32).to_u64()
+    st_write(host, st)
+OLDV6
+    st.atom_prop = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("RTERM_CLIPBOARD"), 0i32).to_u64()
+    st.win_x = 0i32
+    st.win_y = 0i32
+    st.win_w = w.to_u32()
+    st.win_h = h.to_u32()
+    st.zoomed = false
+    st.restore_x = 0i32
+    st.restore_y = 0i32
+    st.restore_w = w.to_u32()
+    st.restore_h = h.to_u32()
+    let motif = XCall.intern_atom(fn_at(host, F_XINTERN), display, std.ffi.cstr_static("_MOTIF_WM_HINTS"), 0i32).to_u64()
+    if motif != 0u64 && !st.scratch.is_null() {
+        let words: std.ffi.MutPtr<u64> = mut_at<u64>(st.scratch.raw())
+        words.write_at(0u64, 2u64)
+        words.write_at(1u64, 0u64)
+        words.write_at(2u64, 0u64)
+        words.write_at(3u64, 0u64)
+        words.write_at(4u64, 0u64)
+        let _ = XCall.change_property(fn_at(host, F_XCHANGEPROP), display, win, xcu(motif), xcu(motif), 32i32, 0i32, std.ffi.Ptr.from_raw<u8>(st.scratch.raw()), 5i32)
+    }
+    st_write(host, st)
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 process_x configure geometry');
+        } else if ty == 22i32 {
+            let cfg = ev_read<XConfigureEvent>(xev)
+            let nw = cfg.width
+            let nh = cfg.height
+            let cur = st_read(host)
+            if nw > 1 && nh > 1 && (nw.to_u32() != cur.width || nh.to_u32() != cur.height) {
+                destroy_backing(host)
+                let _ = create_backing(host, nw.to_u64(), nh.to_u64())
+                push_ev(host, 2u32, 0u32, nw * 16, nh * 16)
+            }
+        } else if ty == 12i32 {
+OLDV6
+        } else if ty == 22i32 {
+            let cfg = ev_read<XConfigureEvent>(xev)
+            let nw = cfg.width
+            let nh = cfg.height
+            let cur = st_read(host)
+            if nw > 1 && nh > 1 && (nw.to_u32() != cur.width || nh.to_u32() != cur.height) {
+                destroy_backing(host)
+                let _ = create_backing(host, nw.to_u64(), nh.to_u64())
+                push_ev(host, 2u32, 0u32, nw * 16, nh * 16)
+            }
+            let geo = st_read(host)
+            geo.win_x = cfg.x
+            geo.win_y = cfg.y
+            if nw > 0 { geo.win_w = nw.to_u32() }
+            if nh > 0 { geo.win_h = nh.to_u32() }
+            st_write(host, geo)
+        } else if ty == 12i32 {
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 window chrome bindings');
+@c_fn("blood_ui_toggle_fullscreen")
+pub fn toggle_fullscreen(host: u64) -> u64 { let _ = host; 0u64 }
+OLDV6
+@c_fn("blood_ui_toggle_fullscreen")
+pub fn toggle_fullscreen(host: u64) -> u64 { let _ = host; 0u64 }
+@c_fn("blood_ui_window_minimize")
+pub fn window_minimize(host: u64) -> u64 {
+    provide { std.Unsafe } {
+    provide { XCall } {
+        if host == 0u64 { return 0u64 }
+        let st = st_read(host)
+        if st.display.is_null() || st.win.to_u64() == 0u64 { return 0u64 }
+        let _ = XCall.iconify_window(fn_at(host, F_XICONIFY), st.display, st.win, st.screen)
+        let _ = XCall.flush(fn_at(host, F_XFLUSH), st.display)
+        1u64
+    }
+    }
+}
+@c_fn("blood_ui_window_zoom")
+pub fn window_zoom(host: u64) -> u64 {
+    provide { std.Unsafe } {
+    provide { XCall } {
+        if host == 0u64 { return 0u64 }
+        let st = st_read(host)
+        if st.display.is_null() || st.win.to_u64() == 0u64 || st.scratch.is_null() { return 0u64 }
+        if st.zoomed {
+            let _ = XCall.move_window(fn_at(host, F_XMOVE), st.display, st.win, st.restore_x, st.restore_y)
+            let _ = XCall.resize_window(fn_at(host, F_XRESIZE), st.display, st.win, st.restore_w, st.restore_h)
+            let cur = st_read(host)
+            cur.zoomed = false
+            st_write(host, cur)
+            let _ = XCall.flush(fn_at(host, F_XFLUSH), cur.display)
+            return 1u64
+        }
+        let root = XCall.default_root_window(fn_at(host, F_XROOT), st.display)
+        let aux = st.scratch.raw()
+        let rootp = mut_at<XWordCell>(aux + 0u64)
+        let xp = mut_at<i32>(aux + 8u64)
+        let yp = mut_at<i32>(aux + 12u64)
+        let wp = mut_at<u32>(aux + 16u64)
+        let hp = mut_at<u32>(aux + 20u64)
+        let bp = mut_at<u32>(aux + 24u64)
+        let dp = mut_at<u32>(aux + 28u64)
+        rootp.write(xword_cell(0u64))
+        xp.write(0i32)
+        yp.write(0i32)
+        wp.write(0u32)
+        hp.write(0u32)
+        bp.write(0u32)
+        dp.write(0u32)
+        let rc = XCall.get_geometry(fn_at(host, F_XGEOM), st.display, root, rootp, xp, yp, wp, hp, bp, dp)
+        let sw = wp.read()
+        let sh = hp.read()
+        if rc == 0i32 || sw == 0u32 || sh == 0u32 { return 0u64 }
+        let cur = st_read(host)
+        cur.restore_x = cur.win_x
+        cur.restore_y = cur.win_y
+        cur.restore_w = cur.win_w
+        cur.restore_h = cur.win_h
+        cur.zoomed = true
+        st_write(host, cur)
+        let _ = XCall.move_window(fn_at(host, F_XMOVE), cur.display, cur.win, 0i32, 0i32)
+        let _ = XCall.resize_window(fn_at(host, F_XRESIZE), cur.display, cur.win, sw, sh)
+        let _ = XCall.flush(fn_at(host, F_XFLUSH), cur.display)
+        1u64
+    }
+    }
+}
+@c_fn("blood_ui_window_move_by")
+pub fn window_move_by(host: u64, dx: f32, dy: f32) -> u64 {
+    provide { std.Unsafe } {
+    provide { XCall } {
+        if host == 0u64 || !std.f32.is_finite(dx) || !std.f32.is_finite(dy) { return 0u64 }
+        let st = st_read(host)
+        if st.display.is_null() || st.win.to_u64() == 0u64 { return 0u64 }
+        let nx = st.win_x + dx.to_i32()
+        let ny = st.win_y + dy.to_i32()
+        let _ = XCall.move_window(fn_at(host, F_XMOVE), st.display, st.win, nx, ny)
+        let _ = XCall.flush(fn_at(host, F_XFLUSH), st.display)
+        let cur = st_read(host)
+        cur.win_x = nx
+        cur.win_y = ny
+        st_write(host, cur)
+        1u64
+    }
+    }
+}
+NEWV6
 
 }
 

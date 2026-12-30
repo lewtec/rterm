@@ -200,7 +200,7 @@ perl "$root/scripts/patch-mac-host.pl" "$src/src/mac_ffi.blood"
 perl "$root/scripts/patch-linux-host.pl" "$src/src/linux_ffi.blood"
 
 cli="$prefix/bin/bloody-apps"
-cli_stamp="commit=$commit|blood=$blood_bin|text_abi=64|mac_host=v9|linux_host=v5"
+cli_stamp="commit=$commit|blood=$blood_bin|text_abi=64|mac_host=v10|linux_host=v6"
 if [[ ! -x "$cli" || "$(cat "$prefix/bloody-apps.stamp" 2>/dev/null || true)" != "$cli_stamp" ]]; then
   tmpcli="$prefix/bin/bloody-apps.tmp"
   rm -f "$tmpcli"

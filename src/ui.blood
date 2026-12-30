@@ -1,6 +1,13 @@
 /// Desktop UI for rterm: tab strip, terminal pane, place editor, session dialog and routes.
 namespace rterm.app
 
+/// Native window actions for the custom frameless title bar.
+pub extern service WindowChrome {
+    fn minimize(host: u64) -> u64 = "blood_ui_window_minimize"
+    fn zoom(host: u64) -> u64 = "blood_ui_window_zoom"
+    fn move_by(host: u64, dx: f32, dy: f32) -> u64 = "blood_ui_window_move_by"
+}
+
 @derive(Copy, Eq)
 enum ClipboardChord {
     Copy,
@@ -45,6 +52,12 @@ pub enum Msg {
     OpenSettings,
     CloseSettings,
     OverlayBack,
+    WindowClose,
+    WindowMinimize,
+    WindowToggleZoom,
+    WindowDragStart,
+    WindowDragMove { dx: f32, dy: f32 },
+    WindowDragEnd,
     SettingsTab(u8),
     SettingsEditPlace(u64),
     SettingsDeletePlace(u64),
@@ -126,6 +139,9 @@ pub struct RtermUi {
     pub host: u64,
     pub font_size_pt: f32,
     pub font_family: str,
+    pub window_drag_active: bool,
+    pub window_drag_last_x: f32,
+    pub window_drag_last_y: f32,
     pub new_session_backend: rterm.Backend,
     pub new_session_name: str,
     pub new_route_host: str,
@@ -165,6 +181,9 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         host: 0u64,
         font_size_pt: 13.0f32,
         font_family: "",
+        window_drag_active: false,
+        window_drag_last_x: 0.0f32,
+        window_drag_last_y: 0.0f32,
         new_session_backend: rterm.Backend.Tmux,
         new_session_name: "",
         new_route_host: "",
@@ -195,8 +214,8 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
 /// Monospace metrics fitted to the pane so the terminal grid fills the whole canvas:
 /// no outer padding and the sub-cell remainder is spread evenly across the columns/rows.
 fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
+    let _ = h
     let sw = if std.f32.is_finite(w) && w > 0.0f32 { w } else { 1100.0f32 }
-    let sh = if std.f32.is_finite(h) && h > 0.0f32 { h } else { 689.0f32 }
     let size_scale = if std.f32.is_finite(state.font_size_pt) && state.font_size_pt > 0.0f32 {
         state.font_size_pt / 13.0f32
     } else {
@@ -207,26 +226,13 @@ fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
     let descent = (if state.font_measured && state.font_descent > 0.5f32 { state.font_descent } else { 4.0f32 }) * size_scale
     let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / base_w))
     let cols = cols_f.to_u64().to_f32()
-    // Keep row height on an integer point so adjacent row backgrounds meet with
-    // no antialiased seams; pick the integer height near the font line box that
-    // leaves the smallest remainder at the bottom.
-    let min_h = std.num.max<u64>(8u64, std.f32.ceil(ascent + descent).to_u64())
-    let best_h = min_h.to_f32()
-    let best_rem = sh
-    let cand = min_h
-    while cand <= min_h + 8u64 {
-        let cf = cand.to_f32()
-        let rows_c = std.f32.trunc(sh / cf)
-        let rem = sh - rows_c * cf
-        if rem < best_rem {
-            best_rem = rem
-            best_h = cf
-        }
-        cand += 1u64
-    }
+    // Keep the cell close to the font's natural metrics. Searching for an
+    // integer height that divides the window can balloon rows to min_h + 8 and
+    // stretch block art/text vertically, so round the line box instead.
+    let cell_h = std.num.max<f32>(8.0f32, std.f32.ceil(ascent + descent))
     ui.terminal.CellMetrics {
         cell_w: sw / (cols + 0.001f32),
-        cell_h: best_h,
+        cell_h,
         ascent,
         descent,
         pad_x: 0.0f32,
@@ -1091,6 +1097,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
     std.os.Libc,
     ui.terminal.KittyTransferSys,
     ui.WindowHost,
+    WindowChrome,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
@@ -1224,6 +1231,44 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         },
         .OverlayBack => {
             pop_overlay_cleanup(mut state)
+        },
+        .WindowClose => {
+            if state.host != 0u64 {
+                let _ = ui.WindowHost.post_event(state.host, ui.engine.EV_QUIT.to_u64(), 0u64, 0i64, 0i64)
+            }
+        },
+        .WindowMinimize => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.minimize(state.host)
+            }
+        },
+        .WindowToggleZoom => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.zoom(state.host)
+            }
+        },
+        .WindowDragStart => {
+            state.window_drag_active = true
+            state.window_drag_last_x = 0.0f32
+            state.window_drag_last_y = 0.0f32
+        },
+        .WindowDragMove { dx, dy } => {
+            if state.window_drag_active && state.host != 0u64 {
+                let step_x = dx - state.window_drag_last_x
+                let step_y = dy - state.window_drag_last_y
+                state.window_drag_last_x = dx
+                state.window_drag_last_y = dy
+                if std.f32.is_finite(step_x) && std.f32.is_finite(step_y)
+                    && (step_x.abs() > 0.001f32 || step_y.abs() > 0.001f32)
+                {
+                    let _ = WindowChrome.move_by(state.host, step_x, step_y)
+                }
+            }
+        },
+        .WindowDragEnd => {
+            state.window_drag_active = false
+            state.window_drag_last_x = 0.0f32
+            state.window_drag_last_y = 0.0f32
         },
         .FontStep(delta) => {
             let next = state.font_size_pt + delta.to_f32()
@@ -2002,6 +2047,42 @@ fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
+fn window_control_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    color: u32,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.07))
+        pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.12))
+        radius: 7.0
+        focus_for: id
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(color, 1.0))
+        radius: 6.0
+    })
+    v.row(key, ui.Box {
+        style: st
+        w: .Fixed { pt: 22.0 }
+        h: .Fixed { pt: 22.0 }
+        align: .Center
+        justify: .Center
+    }, |mut v| {
+        v.rect("dot", ui.Box {
+            style: dot_st
+            w: .Fixed { pt: 12.0 }
+            h: .Fixed { pt: 12.0 }
+        })
+    })
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
 fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
     let header_bg = v.style(ui.Style { bg: .Some(c_bg()) })
     let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
@@ -2013,6 +2094,11 @@ fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
             align: .Center
             pad: ui.Insets.xy(6.0, 2.0)
         }, |mut v| {
+            v.row("window_controls", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                window_control_button(mut v, "win_close", "Close window", 0xFF5F57u32, Msg.WindowClose)
+                window_control_button(mut v, "win_minimize", "Minimize window", 0xFEBC2Eu32, Msg.WindowMinimize)
+                window_control_button(mut v, "win_zoom", "Zoom window", 0x28C840u32, Msg.WindowToggleZoom)
+            })
             let brand_id = v.scope_id().child("brand")
             let brand_st = v.style(ui.Style {
                 bg: .Some(ui.Color.clear())
@@ -2036,6 +2122,14 @@ fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
                 let count = state.store.places.len()
                 for index in 0u64..count {
                     draw_tab(state, mut v, index)
+                }
+            })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    .Start => .Some(Msg.WindowDragStart),
+                    .Move => .Some(Msg.WindowDragMove { dx: ev.dx, dy: ev.dy }),
+                    .End => .Some(Msg.WindowDragEnd),
+                    .Cancel => .Some(Msg.WindowDragEnd),
                 }
             })
             ui.kit.button(mut v, "add_tab", "+", secondary, .Dark, Msg.AddPlace)
@@ -3044,6 +3138,7 @@ fn on_runner(
     std.os.Libc,
     ui.terminal.KittyTransferSys,
     ui.WindowHost,
+    WindowChrome,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,
@@ -3070,6 +3165,7 @@ pub fn run_ui(handle: u64) -> u8 needs {
     std.os.Libc,
     ui.terminal.KittyTransferSys,
     ui.WindowHost,
+    WindowChrome,
     std.sys.Fs,
     std.sys.Env,
     std.sys.Process,

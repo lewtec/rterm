@@ -20,5 +20,8 @@ Package {
         Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
         Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    ffi: Ffi { symbols: ["*", "@indirect"] }
+    ffi: Ffi {
+        symbols: ["*", "@indirect"]
+        common: Link { c_sources: ["src/window_chrome_stub.c"] }
+    }
 }
