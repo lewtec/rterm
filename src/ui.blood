@@ -219,11 +219,23 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
     ui
 }
 
-/// Monospace metrics fitted to the pane so the terminal grid fills the whole canvas:
-/// no outer padding and the sub-cell remainder is spread evenly across the columns/rows.
+/// Split the unused vertical space evenly above/below a whole number of rows.
+/// Whole-point padding keeps glyph origins crisp and centered in the pane.
+fn rterm_center_pad(h: f32, cell_h: f32, rows: u64) -> f32 {
+    if !std.f32.is_finite(h) || !(h > 0.0f32) || !std.f32.is_finite(cell_h) || !(cell_h > 0.0f32) {
+        return 0.0f32
+    }
+    let used = rows.to_f32() * cell_h
+    let slack = h - used
+    if slack > 0.0f32 { std.f32.trunc(slack * 0.5f32) } else { 0.0f32 }
+}
+
+/// Monospace metrics fitted to the pane. Columns spread the horizontal remainder
+/// across cells; rows use whole-point cell heights (no seams) and are floored so
+/// the last row is never clipped. The leftover vertical slack becomes centered pad_y.
 fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
-    let _ = h
     let sw = if std.f32.is_finite(w) && w > 0.0f32 { w } else { 1100.0f32 }
+    let sh = if std.f32.is_finite(h) && h > 0.0f32 { h } else { 689.0f32 }
     let size_scale = if std.f32.is_finite(state.font_size_pt) && state.font_size_pt > 0.0f32 {
         state.font_size_pt / 13.0f32
     } else {
@@ -234,11 +246,8 @@ fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
     let descent = (if state.font_measured && state.font_descent > 0.5f32 { state.font_descent } else { 4.0f32 }) * size_scale
     let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / base_w))
     let cols = cols_f.to_u64().to_f32()
-    // Keep cell height on an integer point so row backgrounds meet with no
-    // antialiased seams. Rows are rounded up separately (rterm_grid) so the
-    // grid always extends to/past the bottom edge instead of leaving a strip.
     let cell_h = std.num.max<f32>(8.0f32, std.f32.ceil(ascent + descent))
-    ui.terminal.CellMetrics {
+    let base = ui.terminal.CellMetrics {
         cell_w: sw / (cols + 0.001f32),
         cell_h,
         ascent,
@@ -246,16 +255,20 @@ fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
         pad_x: 0.0f32,
         pad_y: 0.0f32,
     }
+    let rows = ui.terminal.CellMetrics.grid_for(base, sw, sh).rows
+    let pad_y = rterm_center_pad(sh, cell_h, rows)
+    ui.terminal.CellMetrics {
+        cell_w: base.cell_w,
+        cell_h,
+        ascent,
+        descent,
+        pad_x: 0.0f32,
+        pad_y,
+    }
 }
 
 fn rterm_grid(metrics: ui.terminal.CellMetrics, w: f32, h: f32) -> vt.GridSize {
-    let base = ui.terminal.CellMetrics.grid_for(metrics, w, h)
-    let rows = if std.f32.is_finite(h) && h > 0.0f32 && std.f32.is_finite(metrics.cell_h) && metrics.cell_h > 0.0f32 {
-        std.num.max<u64>(1u64, std.f32.ceil(h / metrics.cell_h).to_u64())
-    } else {
-        1u64
-    }
-    vt.GridSize.new(rows, base.cols)
+    ui.terminal.CellMetrics.grid_for(metrics, w, h)
 }
 
 fn pane_focus_id() -> ui.Id {
@@ -969,7 +982,8 @@ fn poll_entry(
         } else {
             raw_scale
         }
-        let preview_cell_h = std.num.max<f32>(4.0f32, std.f32.ceil(state.pending_height / old_rows_f))
+        let preview_cell_h = std.num.max<f32>(1.0f32, std.f32.trunc(state.pending_height / old_rows_f))
+        let preview_pad_y = rterm_center_pad(state.pending_height, preview_cell_h, old_rows)
         let preview_v_ratio = preview_cell_h / std.num.max<f32>(1.0f32, base_metrics.cell_h)
         let preview_metrics = ui.terminal.CellMetrics {
             cell_w: state.pending_width / old_cols_f,
@@ -977,7 +991,7 @@ fn poll_entry(
             ascent: base_metrics.ascent * preview_v_ratio,
             descent: base_metrics.descent * preview_v_ratio,
             pad_x: 0.0f32,
-            pad_y: 0.0f32,
+            pad_y: preview_pad_y,
         }
         entry.pane.set_metrics(preview_metrics, state.font_size_pt * font_scale)
         entry.pane.flush_snapshot()
@@ -990,13 +1004,12 @@ fn poll_entry(
         let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
         let final_metrics = rterm_metrics(state, state.pending_width, state.pending_height)
         let final_grid = rterm_grid(final_metrics, state.pending_width, state.pending_height)
-        let final_height_pt = final_grid.rows.to_f32() * final_metrics.cell_h + 0.01f32
         entry.pane.set_metrics(final_metrics, state.font_size_pt)
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.handle_input(
             ui.terminal.PaneInput.Resize {
                 width_pt: state.pending_width,
-                height_pt: final_height_pt,
+                height_pt: state.pending_height,
             },
             resize_now,
             mut resize_actions,
