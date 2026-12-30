@@ -194,9 +194,11 @@ patch_host "$src/src/mac_ffi.blood" \
 patch_host "$src/src/mac_ffi.blood" \
   "let sm_f = size_pt * 16.0f32 + 0.5f32" \
   "let sm_f = size_pt * 64.0f32 + 0.5f32"
+# Add autorelease pools and live resize handling to the macOS pure-Blood host.
+perl "$root/scripts/patch-mac-host.pl" "$src/src/mac_ffi.blood"
 
 cli="$prefix/bin/bloody-apps"
-cli_stamp="commit=$commit|blood=$blood_bin|text_abi=64"
+cli_stamp="commit=$commit|blood=$blood_bin|text_abi=64|mac_host=v1"
 if [[ ! -x "$cli" || "$(cat "$prefix/bloody-apps.stamp" 2>/dev/null || true)" != "$cli_stamp" ]]; then
   tmpcli="$prefix/bin/bloody-apps.tmp"
   rm -f "$tmpcli"

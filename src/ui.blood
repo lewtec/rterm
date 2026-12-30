@@ -78,6 +78,7 @@ pub struct LivePane {
 pub struct RtermUi {
     pub store: rterm.store.AppStore,
     pub live: Option<LivePane>,
+    pub rx: std.bytes.Bytes,
     pub notice: Option<str>,
     pub show_routes: bool,
     pub show_more: bool,
@@ -91,12 +92,15 @@ pub struct RtermUi {
     pub pending_resize: bool,
     pub last_view_w: f32,
     pub last_view_h: f32,
+    pub last_fs_poll_ns: u64,
+    pub last_log_poll_ns: u64,
 }
 
 pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
     let ui = RtermUi {
         store,
         live: .None,
+        rx: std.bytes.Bytes.with_capacity(65536u64),
         notice: .None,
         show_routes: false,
         show_more: false,
@@ -110,6 +114,8 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         pending_resize: false,
         last_view_w: 0.0f32,
         last_view_h: 0.0f32,
+        last_fs_poll_ns: 0u64,
+        last_log_poll_ns: 0u64,
     }
     ui
 }
@@ -251,6 +257,7 @@ fn attach_place(
     state.last_view_w = 0.0f32
     state.last_view_h = 0.0f32
     state.pending_resize = false
+    state.last_log_poll_ns = 0u64
     state.notice = .None
 }
 
@@ -294,7 +301,7 @@ fn dispatch_pane_input(
     }
 }
 
-fn poll_live(mut state: RtermUi) needs {
+fn poll_live(mut state: RtermUi) -> bool needs {
     pty.PtySys,
     std.os.Libc,
     ui.terminal.KittyTransferSys,
@@ -304,8 +311,9 @@ fn poll_live(mut state: RtermUi) needs {
     let old = std.mem.replace(mut state.live, Option<LivePane>.None)
     let entry = match old {
         .Some(value) => value,
-        .None => return,
+        .None => return false,
     }
+    let changed = false
     let now_ns = std.sys.Clock.now()
     if state.pending_resize {
         state.pending_resize = false
@@ -319,21 +327,27 @@ fn poll_live(mut state: RtermUi) needs {
             mut resize_actions,
         )
         send_actions(mut entry.session, move resize_actions)
+        changed = true
     }
-    let rx = std.bytes.Bytes.with_capacity(65536u64)
+    std.bytes.Bytes.clear(mut state.rx)
     let limits = ui.terminal.KittyTransferLimits.none()
     let mut_exit: Option<pty.ExitStatus> = .None
-    let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut rx)
+    let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut state.rx)
+    let had_data = false
     match read_result {
-        .Ok(ui.terminal.PollRead.Ready(_)) => {
-            let actions: Vec<ui.terminal.PaneAction> = Vec.new()
-            let data = rx.view_of()
-            entry.pane.feed_local(data, now_ns, limits, mut actions)
-            send_actions(mut entry.session, move actions)
-            entry.pane.mark_presented()
-            if !entry.saw_output && data.len() > 0u64 {
-                entry.saw_output = true
-                state.store.note_tty(entry.place_id)
+        .Ok(ui.terminal.PollRead.Ready(n)) => {
+            if n > 0u64 {
+                let actions: Vec<ui.terminal.PaneAction> = Vec.new()
+                let data = state.rx.view_of()
+                entry.pane.feed_local(data, now_ns, limits, mut actions)
+                send_actions(mut entry.session, move actions)
+                entry.pane.mark_presented()
+                if !entry.saw_output {
+                    entry.saw_output = true
+                    state.store.note_tty(entry.place_id)
+                }
+                had_data = true
+                changed = true
             }
         },
         .Ok(ui.terminal.PollRead.Pending) => (),
@@ -342,35 +356,49 @@ fn poll_live(mut state: RtermUi) needs {
             if mut_exit is .None {
                 mut_exit = .Some(pty.ExitStatus.Unknown)
             }
+            changed = true
         },
         .Err(_) => {
             mut_exit = entry.session.try_wait()
             if mut_exit is .None {
                 mut_exit = .Some(pty.ExitStatus.Unknown)
             }
+            changed = true
         },
     }
     if mut_exit is .None {
         if entry.session.try_wait() is .Some(status) {
             mut_exit = .Some(status)
+            changed = true
         }
     }
-    let tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
-    entry.pane.tick(now_ns, mut tick_actions)
-    send_actions(mut entry.session, move tick_actions)
+    let tick_due = match entry.pane.next_tick_deadline_ns(now_ns) {
+        .Some(deadline) => deadline <= now_ns,
+        .None => false,
+    }
+    if (mut_exit is .None) && (had_data || tick_due) {
+        let tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        entry.pane.tick(now_ns, mut tick_actions)
+        send_actions(mut entry.session, move tick_actions)
+        changed = true
+    }
     match entry.verbose_log {
         .Some(path) => {
-            let text = std.sys.Fs.read_text(path) ?? ""
-            if text.len() > entry.log_seen {
-                let fresh = std.text.concat(text[entry.log_seen..text.len()], "")
-                entry.log_seen = text.len()
-                let lines = std.text.split(fresh, "\n")
-                for line in lines {
-                    let trimmed = std.text.trim(line)
-                    if trimmed.is_empty() {
-                        continue
+            if now_ns >= state.last_log_poll_ns && now_ns - state.last_log_poll_ns >= 250_000_000u64 {
+                state.last_log_poll_ns = now_ns
+                let text = std.sys.Fs.read_text(path) ?? ""
+                if text.len() > entry.log_seen {
+                    let fresh = std.text.concat(text[entry.log_seen..text.len()], "")
+                    entry.log_seen = text.len()
+                    let lines = std.text.split(fresh, "\n")
+                    for line in lines {
+                        let trimmed = std.text.trim(line)
+                        if trimmed.is_empty() {
+                            continue
+                        }
+                        state.store.ingest_trace(entry.place_id, trimmed)
+                        changed = true
                     }
-                    state.store.ingest_trace(entry.place_id, trimmed)
                 }
             }
         },
@@ -392,6 +420,7 @@ fn poll_live(mut state: RtermUi) needs {
             put_live(mut state, move entry)
         },
     }
+    changed
 }
 
 fn update_editor_field(mut state: RtermUi, field: u8, text: str) {
@@ -433,8 +462,9 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
 } {
     match move msg {
         .Poll => {
-            poll_live(mut state)
-            state.store.poll_fs()
+            let _ = poll_live(mut state)
+            let _ = state.store.poll_fs()
+            state.last_fs_poll_ns = std.sys.Clock.now()
         },
         .Select(index) => {
             state.store.select_place_at(index)
@@ -750,6 +780,10 @@ fn title_of(place: rterm.place.Place) -> str {
     }
 }
 
+const HEADER_H: f32 = 30.0
+const HEADER_LINE_H: f32 = 1.0
+const BANNER_H: f32 = 28.0
+
 fn c_bg() -> ui.Color { ui.Color.from_rgb(0x0F1115u32, 1.0) }
 fn c_panel() -> ui.Color { ui.Color.from_rgb(0x181A20u32, 1.0) }
 fn c_input() -> ui.Color { ui.Color.from_rgb(0x101217u32, 1.0) }
@@ -804,16 +838,16 @@ fn draw_field(
         bg: .Some(c_input())
         border_w: 1.0
         border: .Some(c_border())
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 7.0)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
         font: ui.Font.sized(13.0, ui.FACE_REGULAR)
         color: .Some(c_text())
     });
-    v.col("field_${key}", ui.Box { gap: 5.0, w: .Fill, h: .Hug }, |mut v| {
+    v.col("field_${key}", ui.Box { gap: 4.0, w: .Fill, h: .Hug }, |mut v| {
         v.text("label_${key}", label, label_st)
         v.field(key, hint, value, ui.FieldSpec {
             style: input_st
-            h: .Fixed { pt: 36.0 }
+            h: .Fixed { pt: 32.0 }
         }, send)
     })
 }
@@ -835,8 +869,8 @@ fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
         pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.10))
         border_w: if selected { 1.0 } else { 0.0 }
         border: .Some(border)
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 5.0)
+        radius: 10.0
+        pad: ui.Insets.xy(8.0, 2.0)
         focus_for: id
     })
     let dot_color = match state.store.tab_state(place.id) {
@@ -845,7 +879,7 @@ fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
         rterm.attach.TabState.Failed(_) => c_red(),
         rterm.attach.TabState.Idle => c_subtle(),
     }
-    let dot_st = v.style(ui.Style { bg: .Some(dot_color), radius: 4.0 })
+    let dot_st = v.style(ui.Style { bg: .Some(dot_color), radius: 3.5 })
     let label_st = v.style(ui.Style {
         font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
         color: .Some(if selected { c_text() } else { c_muted() })
@@ -854,14 +888,14 @@ fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
     v.row(key, ui.Box {
         style: st
         w: .Hug
-        h: .Fixed { pt: 30.0 }
-        gap: 7.0
+        h: .Fixed { pt: 22.0 }
+        gap: 5.0
         align: .Center
     }, |mut v| {
         v.rect("dot", ui.Box {
             style: dot_st
-            w: .Fixed { pt: 8.0 }
-            h: .Fixed { pt: 8.0 }
+            w: .Fixed { pt: 7.0 }
+            h: .Fixed { pt: 7.0 }
         })
         v.text("label", title, label_st)
     })
@@ -871,17 +905,17 @@ fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
 
 fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
     let header_bg = v.style(ui.Style { bg: .Some(c_bg()) })
-    let ghost = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
-    let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 7.0 }
+    let ghost = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+    let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
     v.col("header_wrap", ui.Box { w: .Fill, h: .Hug, style: header_bg }, |mut v| {
         v.row("header", ui.Box {
             w: .Fill
-            h: .Fixed { pt: 43.0 }
-            gap: 8.0
+            h: .Fixed { pt: HEADER_H }
+            gap: 4.0
             align: .Center
-            pad: ui.Insets.xy(10.0, 6.0)
+            pad: ui.Insets.xy(6.0, 2.0)
         }, |mut v| {
-            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }, |mut v| {
+            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
                 let count = state.store.places.len()
                 for index in 0u64..count {
                     draw_tab(state, mut v, index)
@@ -895,7 +929,7 @@ fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
             ui.kit.button(mut v, "more", "More", ghost, .Dark, Msg.ToggleMore)
         })
         let line_st = v.style(ui.Style { bg: .Some(c_border()) })
-        v.rect("header_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
+        v.rect("header_line", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_LINE_H }, style: line_st })
     })
 }
 
@@ -916,15 +950,15 @@ fn draw_banner(state: RtermUi, mut v: ui.View<Msg>) {
         bg: .Some(ui.Color.srgb(255u8, 180u8, 84u8, 0.12))
         border_w: 1.0
         border: .Some(ui.Color.srgb(255u8, 180u8, 84u8, 0.4))
-        radius: 8.0
-        pad: ui.Insets.xy(12.0, 5.0)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 1.0)
     })
     let text_st = v.style(ui.Style {
         font: ui.Font.sized(12.0, ui.FACE_REGULAR)
         color: .Some(c_amber())
     })
-    v.col("banner_wrap", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, pad: ui.Insets.xy(10.0, 6.0) }, |mut v| {
-        v.row("banner", ui.Box { style: banner_st, w: .Fill, h: .Fixed { pt: 26.0 }, gap: 8.0, align: .Center }, |mut v| {
+    v.col("banner_wrap", ui.Box { w: .Fill, h: .Fixed { pt: BANNER_H }, pad: ui.Insets.xy(6.0, 1.0) }, |mut v| {
+        v.row("banner", ui.Box { style: banner_st, w: .Fill, h: .Fixed { pt: BANNER_H - 2.0 }, gap: 6.0, align: .Center }, |mut v| {
             v.text_box("banner_text", text, .Fill, .Hug, text_st)
             ui.kit.button(mut v, "banner_reveal", "Reveal", ghost, .Dark, Msg.RevealCatalog)
             ui.kit.button(mut v, "banner_reload", "Reload", ghost, .Dark, Msg.ReloadCatalog)
@@ -940,13 +974,13 @@ fn centered_card(mut v: ui.View<Msg>, key: str, width: f32, body: |mut ui.View<M
             bg: .Some(c_panel())
             border_w: 1.0
             border: .Some(c_border())
-            radius: 14.0
-            pad: ui.Insets.all(22.0)
-            shadow_blur: 24.0
-            shadow_dy: 8.0
-            shadow_alpha: 0.35
+            radius: 12.0
+            pad: ui.Insets.all(16.0)
+            shadow_blur: 18.0
+            shadow_dy: 6.0
+            shadow_alpha: 0.3
         })
-        v.col("card_${key}", ui.Box { style: card_st, w: .Fixed { pt: width }, h: .Hug, gap: 10.0 }, |mut v| {
+        v.col("card_${key}", ui.Box { style: card_st, w: .Fixed { pt: width }, h: .Hug, gap: 8.0 }, |mut v| {
             body(mut v)
         })
     })
@@ -991,7 +1025,8 @@ fn draw_progress_card(state: RtermUi, id: std.Uuid, mut v: ui.View<Msg>) {
 fn draw_pane_area(mut state: RtermUi, mut v: ui.View<Msg>) {
     let view_w = v.width()
     let view_h = v.height()
-    let pane_h = view_h - 44.0 - if banner_visible(state) { 38.0 } else { 0.0 }
+    let banner_h: f32 = if banner_visible(state) { BANNER_H } else { 0.0 }
+    let pane_h = view_h - HEADER_H - HEADER_LINE_H - banner_h
     let pane_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0B0C0Fu32, 1.0)) })
     v.col("pane_area", ui.Box { w: .Fill, h: .Fill, style: pane_st }, |mut v| {
         let place = match state.store.selected_place() {
@@ -1117,7 +1152,7 @@ fn primary_button(
     move msg: Msg,
 ) {
     let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
-    let pad = ui.Insets.xy(14.0, 7.0)
+    let pad = ui.Insets.xy(12.0, 5.0)
     let id = v.scope_id().child(key)
     if disabled {
         let _ = move msg
@@ -1125,13 +1160,13 @@ fn primary_button(
             bg: .Some(ui.Color.from_rgb(0x232732u32, 1.0))
             border_w: 1.0
             border: .Some(c_border())
-            radius: 8.0
+            radius: 7.0
             pad
             font
             color: .Some(c_subtle())
             focus_for: id
         })
-        v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center }, |mut v| {
+        v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
             v.describe(ui.DISABLED, "")
             v.text_box("label", label, .Hug, .Hug, v.style(ui.Style { font, color: .Some(c_subtle()) }))
         })
@@ -1141,13 +1176,13 @@ fn primary_button(
         bg: .Some(c_accent())
         hover_bg: .Some(ui.Color.from_rgb(0x6BA1FFu32, 1.0))
         pressed_bg: .Some(ui.Color.from_rgb(0x3D7BE0u32, 1.0))
-        radius: 8.0
+        radius: 7.0
         pad
         font
         color: .Some(ui.Color.from_rgb(0xFFFFFFu32, 1.0))
         focus_for: id
     })
-    v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, st, move msg)
+    v.button_box(key, label, .Hug, .Fixed { pt: 30.0 }, st, move msg)
 }
 
 fn modal_sheet(
@@ -1168,24 +1203,24 @@ fn modal_sheet(
             bg: .Some(c_panel())
             border_w: 1.0
             border: .Some(c_border())
-            radius: 14.0
-            pad: ui.Insets.all(20.0)
-            shadow_blur: 28.0
-            shadow_dy: 10.0
-            shadow_alpha: 0.5
+            radius: 12.0
+            pad: ui.Insets.all(16.0)
+            shadow_blur: 20.0
+            shadow_dy: 6.0
+            shadow_alpha: 0.35
         })
-        v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, h: .Hug, gap: 14.0 }, |mut v| {
+        v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, h: .Hug, gap: 10.0 }, |mut v| {
             v.key(.Escape, ui.Mods {}, move close)
             if !title.is_empty() || !subtitle.is_empty() {
                 let title_st = v.style(ui.Style {
-                    font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+                    font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
                     color: .Some(c_text())
                 })
                 let sub_st = v.style(ui.Style {
                     font: ui.Font.sized(12.0, ui.FACE_REGULAR)
                     color: .Some(c_muted())
                 })
-                v.col("sheet_head", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                v.col("sheet_head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
                     if !title.is_empty() {
                         v.text("sheet_title", title, title_st)
                     }
@@ -1215,8 +1250,8 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
         bg: .Some(c_input())
         border_w: 1.0
         border: .Some(c_border())
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 6.0)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
         font: ui.Font.sized(13.0, ui.FACE_MONO)
         color: .Some(c_text())
     })
@@ -1236,8 +1271,8 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
         bg: .Some(c_input())
         border_w: 1.0
         border: .Some(c_border())
-        radius: 8.0
-        pad: ui.Insets.xy(10.0, 7.0)
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
     })
     let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
     let secondary_sm = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 7.0 }
@@ -1310,7 +1345,7 @@ fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
                 v.field("e_new_route", "host, IP or MagicDNS name", state.new_route_host, ui.FieldSpec {
                     style: input_st
                     w: .Fill
-                    h: .Fixed { pt: 34.0 }
+                    h: .Fixed { pt: 32.0 }
                 }, { move s => Msg.EditorNewRouteHost(move s) })
                 ui.kit.button(mut v, "edit_route_add", "Add route", secondary_sm, .Dark, Msg.EditorAddRoute)
             })
@@ -1489,7 +1524,7 @@ pub fn start_ui(move store: rterm.store.AppStore) -> u64 needs {
     let i = 0u64
     while i < 12u64 {
         std.time.sleep(std.time.millis(15i64))
-        poll_live(mut state)
+        let _ = poll_live(mut state)
         i = i + 1u64
         let has_output = match state.live {
             .Some(entry) => entry.saw_output,
@@ -1518,7 +1553,29 @@ pub fn draw_handle(h: u64, mut v: ui.View<Msg>) {
 
 fn shell_runner(_handle: u64, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
     sh.window(ui.app.MAIN, "rterm", 1100.0, 720.0)
-    sh.every("rterm-poll", std.time.millis(16i64), Msg.Poll)
+}
+
+fn poll_background(handle: u64) -> bool needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let state = std.hot.box_take<RtermUi>(handle)
+    let changed = poll_live(mut state)
+    let now_ns = std.sys.Clock.now()
+    let changed = if now_ns >= state.last_fs_poll_ns && now_ns - state.last_fs_poll_ns >= 500_000_000u64 {
+        state.last_fs_poll_ns = now_ns
+        if state.store.poll_fs() { true } else { changed }
+    } else {
+        changed
+    }
+    std.hot.box_put<RtermUi>(handle, move state)
+    changed
 }
 
 fn draw_runner(_id: ui.app.Main, handle: u64, mut v: ui.View<Msg>) {
@@ -1557,9 +1614,16 @@ pub fn run_ui(handle: u64) -> u8 needs {
 } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
+    r.set_idle_wait_ms(16u64)
     let state = handle
     let opened = false
-    while r.next(mut state, shell_runner, draw_runner, on_runner) {
+    while true {
+        if poll_background(handle) {
+            r.invalidate(ui.app.MAIN)
+        }
+        if !r.next(mut state, shell_runner, draw_runner, on_runner) {
+            break
+        }
         if !opened {
             if !r.is_open(ui.app.MAIN) {
                 return 2u8

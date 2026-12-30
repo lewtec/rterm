@@ -1090,7 +1090,7 @@ pub fn AppStore.reload_from_disk(mut store: AppStore) needs {
     store.load_from_disk(false)
 }
 
-pub fn AppStore.poll_fs(mut store: AppStore) needs {
+pub fn AppStore.poll_fs(mut store: AppStore) -> bool needs {
     std.sys.Fs,
     std.sys.Env,
     std.sys.Random,
@@ -1098,7 +1098,9 @@ pub fn AppStore.poll_fs(mut store: AppStore) needs {
     if rterm.catalog.CatalogIo.poll_changes(mut store.catalog) {
         store.reload_from_disk()
         store.consume_pending_place()
+        return true
     }
+    false
 }
 
 pub fn AppStore.places_directory(store: AppStore) -> str {
