@@ -1233,6 +1233,9 @@ fn poll_entry(
         entry = handle_pane_actions(move entry, host, move tick_actions, now_ns)
         if active { changed = true }
     }
+    if entry.session.has_pending_tx() {
+        let _ = try { entry.session.flush_tx()? }
+    }
     match entry.verbose_log {
         .Some(path) => {
             if now_ns >= state.last_log_poll_ns && now_ns - state.last_log_poll_ns >= 250_000_000u64 {
