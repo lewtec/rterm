@@ -5,7 +5,9 @@ namespace rterm.app
 pub extern service WindowChrome {
     fn minimize(host: u64) -> u64 = "blood_ui_window_minimize"
     fn zoom(host: u64) -> u64 = "blood_ui_window_zoom"
-    fn move_by(host: u64, dx: f32, dy: f32) -> u64 = "blood_ui_window_move_by"
+    fn drag_begin(host: u64) -> u64 = "blood_ui_window_drag_begin"
+    fn drag_step(host: u64) -> u64 = "blood_ui_window_drag_step"
+    fn drag_end(host: u64) -> u64 = "blood_ui_window_drag_end"
 }
 
 @derive(Copy, Eq)
@@ -56,7 +58,7 @@ pub enum Msg {
     WindowMinimize,
     WindowToggleZoom,
     WindowDragStart,
-    WindowDragMove { dx: f32, dy: f32 },
+    WindowDragMove,
     WindowDragEnd,
     SettingsTab(u8),
     SettingsEditPlace(u64),
@@ -124,6 +126,10 @@ pub struct LivePane {
     pub verbose_log: Option<str>,
     pub log_seen: u64,
     pub saw_output: bool,
+    pub resize_pending_size: Option<vt.GridSize>,
+    pub resize_pending_pixels: Option<vt.PixelSize>,
+    pub resize_pending_bytes: Option<std.bytes.Bytes>,
+    pub resize_pending_deadline_ns: u64,
 }
 
 pub struct RtermUi {
@@ -139,9 +145,6 @@ pub struct RtermUi {
     pub host: u64,
     pub font_size_pt: f32,
     pub font_family: str,
-    pub window_drag_active: bool,
-    pub window_drag_last_x: f32,
-    pub window_drag_last_y: f32,
     pub new_session_backend: rterm.Backend,
     pub new_session_name: str,
     pub new_route_host: str,
@@ -181,9 +184,6 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         host: 0u64,
         font_size_pt: 13.0f32,
         font_family: "",
-        window_drag_active: false,
-        window_drag_last_x: 0.0f32,
-        window_drag_last_y: 0.0f32,
         new_session_backend: rterm.Backend.Tmux,
         new_session_name: "",
         new_route_host: "",
@@ -738,12 +738,17 @@ fn attach_place(
         verbose_log: verbose,
         log_seen: 0u64,
         saw_output: false,
+        resize_pending_size: .None,
+        resize_pending_pixels: .None,
+        resize_pending_bytes: .None,
+        resize_pending_deadline_ns: 0u64,
     })
     reset_pane_view(mut state, true)
     state.notice = .None
 }
 
 const MAX_CLIPBOARD_BYTES: u64 = 67_108_864u64
+const RESIZE_SETTLE_NS: u64 = 150_000_000u64
 
 fn clipboard_read_text(host: u64) -> Option<str> needs { ui.WindowHost } {
     if host == 0u64 { return .None }
@@ -921,10 +926,25 @@ fn poll_entry(
 } {
     let host = state.host
     let changed = false
+    // Commit the last client-side resize to the PTY only after the window resize
+    // settles, so live resize never floods the session with SIGWINCH storms.
+    if entry.resize_pending_size is .Some(size) && now_ns >= entry.resize_pending_deadline_ns {
+        let commit: Vec<ui.terminal.PaneAction> = Vec.new()
+        match std.mem.replace(mut entry.resize_pending_bytes, Option<std.bytes.Bytes>.None) {
+            .Some(bytes) => commit.push(.SendBytes(move bytes)),
+            .None => (),
+        }
+        commit.push(.ResizePty { size, pixels: entry.resize_pending_pixels })
+        entry.resize_pending_size = .None
+        entry.resize_pending_pixels = .None
+        entry.resize_pending_deadline_ns = 0u64
+        entry = handle_pane_actions(move entry, host, move commit, now_ns)
+        changed = true
+    }
     if active && state.pending_resize {
         state.pending_resize = false
-        // Apply window resizes immediately instead of waiting out the pane's 50 ms
-        // coalescing debounce, so live resize keeps the terminal reflowed every frame.
+        // Reflow the local canvas immediately each frame, but hold the PTY resize
+        // until the resize deadline expires without new frame changes.
         let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
         entry.pane.set_metrics(rterm_metrics(state, state.pending_width, state.pending_height), state.font_size_pt)
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
@@ -939,7 +959,23 @@ fn poll_entry(
         entry = handle_pane_actions(move entry, host, move resize_actions, now_ns)
         let resize_tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.tick(now_ns, mut resize_tick_actions)
-        entry = handle_pane_actions(move entry, host, move resize_tick_actions, now_ns)
+        let drained_resize = std.mem.replace(mut resize_tick_actions, Vec.new<ui.terminal.PaneAction>())
+        for action in move drained_resize {
+            match move action {
+                .ResizePty { size, pixels } => {
+                    entry.resize_pending_size = .Some(size)
+                    entry.resize_pending_pixels = pixels
+                    entry.resize_pending_deadline_ns = now_ns + RESIZE_SETTLE_NS
+                },
+                .SendBytes(bytes) => {
+                    entry.resize_pending_bytes = .Some(move bytes)
+                },
+                .OpenLink(_) | .CopyText(_) | .RequestPaste | .Bell | .TitleChanged(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => (),
+            }
+        }
+        if entry.resize_pending_size is .Some(_) {
+            entry.resize_pending_deadline_ns = now_ns + RESIZE_SETTLE_NS
+        }
         entry.pane.flush_snapshot()
         changed = true
     }
@@ -1248,27 +1284,19 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             }
         },
         .WindowDragStart => {
-            state.window_drag_active = true
-            state.window_drag_last_x = 0.0f32
-            state.window_drag_last_y = 0.0f32
+            if state.host != 0u64 {
+                let _ = WindowChrome.drag_begin(state.host)
+            }
         },
-        .WindowDragMove { dx, dy } => {
-            if state.window_drag_active && state.host != 0u64 {
-                let step_x = dx - state.window_drag_last_x
-                let step_y = dy - state.window_drag_last_y
-                state.window_drag_last_x = dx
-                state.window_drag_last_y = dy
-                if std.f32.is_finite(step_x) && std.f32.is_finite(step_y)
-                    && (step_x.abs() > 0.001f32 || step_y.abs() > 0.001f32)
-                {
-                    let _ = WindowChrome.move_by(state.host, step_x, step_y)
-                }
+        .WindowDragMove => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.drag_step(state.host)
             }
         },
         .WindowDragEnd => {
-            state.window_drag_active = false
-            state.window_drag_last_x = 0.0f32
-            state.window_drag_last_y = 0.0f32
+            if state.host != 0u64 {
+                let _ = WindowChrome.drag_end(state.host)
+            }
         },
         .FontStep(delta) => {
             let next = state.font_size_pt + delta.to_f32()
@@ -2127,7 +2155,7 @@ fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
             v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
                 match ev.kind {
                     .Start => .Some(Msg.WindowDragStart),
-                    .Move => .Some(Msg.WindowDragMove { dx: ev.dx, dy: ev.dy }),
+                    .Move => .Some(Msg.WindowDragMove),
                     .End => .Some(Msg.WindowDragEnd),
                     .Cancel => .Some(Msg.WindowDragEnd),
                 }

@@ -24,3 +24,18 @@ RTERM_WEAK uint64_t blood_ui_window_move_by(uint64_t host, float dx, float dy) {
     (void)dy;
     return 0u;
 }
+
+RTERM_WEAK uint64_t blood_ui_window_drag_begin(uint64_t host) {
+    (void)host;
+    return 0u;
+}
+
+RTERM_WEAK uint64_t blood_ui_window_drag_step(uint64_t host) {
+    (void)host;
+    return 0u;
+}
+
+RTERM_WEAK uint64_t blood_ui_window_drag_end(uint64_t host) {
+    (void)host;
+    return 0u;
+}

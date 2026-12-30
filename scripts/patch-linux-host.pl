@@ -21,7 +21,8 @@ my $marker_v3 = "// rterm linux-host patch v3";
 my $marker_v4 = "// rterm linux-host patch v4";
 my $marker_v5 = "// rterm linux-host patch v5";
 my $marker_v6 = "// rterm linux-host patch v6";
-if (index($src, $marker_v6) >= 0) {
+my $marker_v7 = "// rterm linux-host patch v7";
+if (index($src, $marker_v7) >= 0) {
     exit 0;
 }
 
@@ -34,7 +35,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker');
     r##"namespace bloody_linux_ffi
@@ -77,7 +78,7 @@ NEW
 
 # v2: two-layer rendering (base then overlay) with draw bands and QUAD_FROST
 # backdrop blur, matching ui.engine's frame contract on the pure-Blood Cairo host.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm linux-host patch v1: printable fallback for Ctrl/Super chords.
@@ -414,7 +415,7 @@ NEW
 
 }
 
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0) {
 
 # v3: keep enough image slots for the app icon and the UI icon pack.
 replace_once(<<'OLDV3', <<'NEWV3', 'v3 marker');
@@ -431,7 +432,7 @@ NEWV3
 
 }
 
-if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0) {
 
 # v4: honor WindowHost.font on the monospace slot for custom terminal fonts.
 replace_once(<<'OLDV4', <<'NEWV4', 'v4 marker');
@@ -553,7 +554,7 @@ NEWV4
 
 }
 
-if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0) {
+if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0) {
 
 # v5: real X11 CLIPBOARD/PRIMARY selection read/write for terminal and field copy/paste.
 replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
@@ -982,7 +983,7 @@ NEWV5
 }
 
 # v6: borderless X11 window with custom header minimize/zoom/move support.
-if (index($src, $marker_v6) < 0) {
+if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0) {
 
 replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
 // rterm linux-host patch v5: printable chords, layers, blur, images, custom mono font and X11 clipboard.
@@ -1203,6 +1204,131 @@ pub fn window_move_by(host: u64, dx: f32, dy: f32) -> u64 {
     }
 }
 NEWV6
+
+}
+
+# v7: root-coordinate window dragging using XQueryPointer (no local coordinate feedback shake).
+if (index($src, $marker_v7) < 0) {
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 marker');
+// rterm linux-host patch v6: printable chords, layers, blur, images, custom mono font, X11 clipboard and frameless chrome.
+OLDV7
+// rterm linux-host patch v7: printable chords, layers, blur, images, custom mono font, X11 clipboard, frameless chrome and stable window dragging.
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 HostState drag fields');
+    pub restore_h: u32,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+OLDV7
+    pub restore_h: u32,
+    pub drag_active: bool,
+    pub drag_grab_x: i32,
+    pub drag_grab_y: i32,
+    pub mouse_root_x: i32,
+    pub mouse_root_y: i32,
+    pub lookup_ks: std.ffi.MutPtr<XWordCell>,
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 empty_host drag fields');
+        restore_h: 0u32,
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+OLDV7
+        restore_h: 0u32,
+        drag_active: false,
+        drag_grab_x: 0i32,
+        drag_grab_y: 0i32,
+        mouse_root_x: 0i32,
+        mouse_root_y: 0i32,
+        lookup_ks: std.ffi.MutPtr.null<XWordCell>(),
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 button motion events');
+    let mask = 0x0022804Fu64
+OLDV7
+    let mask = 0x0022A04Fu64
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 process_x button root coords');
+        } else if ty == 4i32 || ty == 5i32 {
+            let ev = ev_read<XButtonEvent>(xev)
+            let x = ev.x
+OLDV7
+        } else if ty == 4i32 || ty == 5i32 {
+            let ev = ev_read<XButtonEvent>(xev)
+            set_mouse_root(host, ev.x_root, ev.y_root)
+            let x = ev.x
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 process_x motion root coords');
+        } else if ty == 6i32 {
+            let ev = ev_read<XMotionEvent>(xev)
+            let x = ev.x
+OLDV7
+        } else if ty == 6i32 {
+            let ev = ev_read<XMotionEvent>(xev)
+            set_mouse_root(host, ev.x_root, ev.y_root)
+            let x = ev.x
+NEWV7
+
+replace_once(<<'OLDV7', <<'NEWV7', 'v7 drag bindings');
+@c_fn("blood_ui_post_event")
+OLDV7
+fn set_mouse_root(host: u64, rx: i32, ry: i32) needs { std.Unsafe } {
+    let cur = st_read(host)
+    cur.mouse_root_x = rx
+    cur.mouse_root_y = ry
+    st_write(host, cur)
+}
+
+@c_fn("blood_ui_window_drag_begin")
+pub fn window_drag_begin(host: u64) -> u64 {
+    provide { std.Unsafe } {
+        if host == 0u64 { return 0u64 }
+        let st = st_read(host)
+        if st.display.is_null() || st.win.to_u64() == 0u64 { return 0u64 }
+        st.drag_active = true
+        st.drag_grab_x = st.win_x - st.mouse_root_x
+        st.drag_grab_y = st.win_y - st.mouse_root_y
+        st_write(host, st)
+        1u64
+    }
+}
+
+@c_fn("blood_ui_window_drag_step")
+pub fn window_drag_step(host: u64) -> u64 {
+    provide { std.Unsafe } {
+    provide { XCall } {
+        if host == 0u64 { return 0u64 }
+        let st = st_read(host)
+        if st.display.is_null() || st.win.to_u64() == 0u64 || !st.drag_active { return 0u64 }
+        let nx = st.mouse_root_x + st.drag_grab_x
+        let ny = st.mouse_root_y + st.drag_grab_y
+        if nx != st.win_x || ny != st.win_y {
+            let _ = XCall.move_window(fn_at(host, F_XMOVE), st.display, st.win, nx, ny)
+            let _ = XCall.flush(fn_at(host, F_XFLUSH), st.display)
+            let cur = st_read(host)
+            cur.win_x = nx
+            cur.win_y = ny
+            st_write(host, cur)
+        }
+        1u64
+    }
+    }
+}
+
+@c_fn("blood_ui_window_drag_end")
+pub fn window_drag_end(host: u64) -> u64 {
+    provide { std.Unsafe } {
+        if host == 0u64 { return 0u64 }
+        let st = st_read(host)
+        st.drag_active = false
+        st_write(host, st)
+        1u64
+    }
+}
+
+@c_fn("blood_ui_post_event")
+NEWV7
 
 }
 
