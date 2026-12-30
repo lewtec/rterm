@@ -102,6 +102,8 @@ pub struct RtermUi {
     pub last_fs_poll_ns: u64,
     pub last_log_poll_ns: u64,
     pub want_focus_pane: bool,
+    pub pane_focused: bool,
+    pub focus_attempts: u8,
     pub wheel_accum_y: f32,
 }
 
@@ -126,9 +128,44 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         last_fs_poll_ns: 0u64,
         last_log_poll_ns: 0u64,
         want_focus_pane: true,
+        pane_focused: false,
+        focus_attempts: 0u8,
         wheel_accum_y: 0.0f32,
     }
     ui
+}
+
+/// Monospace metrics fitted to the pane so the terminal grid fills the whole canvas:
+/// no outer padding and the sub-cell remainder is spread evenly across the columns/rows.
+fn rterm_metrics(w: f32, h: f32) -> ui.terminal.CellMetrics {
+    let sw = if std.f32.is_finite(w) && w > 0.0f32 { w } else { 1100.0f32 }
+    let sh = if std.f32.is_finite(h) && h > 0.0f32 { h } else { 689.0f32 }
+    let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / 8.4f32))
+    let cols = cols_f.to_u64().to_f32()
+    // Keep row height on an integer point so adjacent row backgrounds meet with
+    // no antialiased seams; pick the integer height (16..20 pt) that leaves the
+    // smallest remainder at the bottom.
+    let best_h = 18.0f32
+    let best_rem = sh
+    let cand = 16u64
+    while cand <= 20u64 {
+        let cf = cand.to_f32()
+        let rows_c = std.f32.trunc(sh / cf)
+        let rem = sh - rows_c * cf
+        if rem < best_rem {
+            best_rem = rem
+            best_h = cf
+        }
+        cand += 1u64
+    }
+    ui.terminal.CellMetrics {
+        cell_w: sw / (cols + 0.001f32),
+        cell_h: best_h,
+        ascent: best_h * 0.75f32,
+        descent: best_h * 0.25f32,
+        pad_x: 0.0f32,
+        pad_y: 0.0f32,
+    }
 }
 
 fn pane_focus_id() -> ui.Id {
@@ -236,10 +273,10 @@ fn attach_place(
         .Some(rterm.driver.verbose_log_path(id, generation))
     }
     let launched = rterm.driver.launch(place, mut_route.clone(), verbose.clone())
-    let metrics = ui.terminal.CellMetrics.default_mono()
-    // The runner window starts at 1100x720 logical points; the 44 pt tab bar
+    let metrics = rterm_metrics(1100.0f32, 689.0f32)
+    // The runner window starts at 1100x720 logical points; the 31 pt chrome
     // sits above the terminal pane.
-    let size = ui.terminal.CellMetrics.grid_for(metrics, 1100.0f32, 675.0f32)
+    let size = ui.terminal.CellMetrics.grid_for(metrics, 1100.0f32, 689.0f32)
     let rows = size.rows
     let cols = size.cols
     let pane = ui.terminal.PaneState.new(rows, cols, .Dark)
@@ -284,6 +321,8 @@ fn attach_place(
     state.pending_resize = false
     state.last_log_poll_ns = 0u64
     state.want_focus_pane = true
+    state.pane_focused = false
+    state.focus_attempts = 0u8
     state.wheel_accum_y = 0.0f32
     state.notice = .None
 }
@@ -319,7 +358,7 @@ priv fn pane_mods(shift: bool, alt: bool, ctrl: bool, super_key: bool) -> vt.Key
 }
 
 fn pane_cell(state: RtermUi, x: f32, y: f32) -> (u64, u64) {
-    let metrics = ui.terminal.CellMetrics.default_mono()
+    let metrics = rterm_metrics(state.last_view_w, state.last_view_h)
     let size = ui.terminal.CellMetrics.grid_for(metrics, state.last_view_w, state.last_view_h)
     ui.terminal.CellMetrics.hit_cell(metrics, x, y, size)
 }
@@ -375,6 +414,7 @@ fn poll_live(mut state: RtermUi) -> bool needs {
         // Apply window resizes immediately instead of waiting out the pane's 50 ms
         // coalescing debounce, so live resize keeps the terminal reflowed every frame.
         let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
+        entry.pane.set_metrics(rterm_metrics(state.pending_width, state.pending_height), 13.0f32)
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.handle_input(
             ui.terminal.PaneInput.Resize {
@@ -675,6 +715,14 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         .PaneFocus(focused) => {
             let now_ns = std.sys.Clock.now()
             dispatch_pane_input(mut state, ui.terminal.PaneInput.Focus(focused), now_ns)
+            if focused {
+                state.pane_focused = true
+                state.want_focus_pane = false
+                state.focus_attempts = 0u8
+            } else {
+                state.pane_focused = false
+                if pane_can_focus(state) { state.want_focus_pane = true }
+            }
         },
         .PaneComposing { text, caret } => {
             let now_ns = std.sys.Clock.now()
@@ -763,7 +811,9 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             }
         },
         .FocusPane => {
-            state.want_focus_pane = true
+            if pane_can_focus(state) && !state.pane_focused {
+                state.want_focus_pane = true
+            }
         },
         .EditorUser(text) => update_editor_field(mut state, 0u8, text),
         .EditorHost(text) => update_editor_field(mut state, 1u8, text),
@@ -1825,7 +1875,12 @@ fn on_runner(
     let state = std.hot.box_take<RtermUi>(handle)
     on_ui(mut state, move m)
     let should_focus = state.want_focus_pane && pane_can_focus(state)
-    if should_focus { state.want_focus_pane = false }
+    if should_focus {
+        if state.focus_attempts < 40u8 {
+            state.focus_attempts += 1u8
+            cmds.after(std.time.millis(40i64), Msg.FocusPane)
+        }
+    }
     std.hot.box_put<RtermUi>(handle, move state)
     if should_focus {
         cmds.focus(pane_focus_id())

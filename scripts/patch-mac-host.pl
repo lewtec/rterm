@@ -19,7 +19,8 @@ close $in;
 
 my $marker_v1 = "// rterm mac-host patch v1";
 my $marker_v2 = "// rterm mac-host patch v2";
-if (index($src, $marker_v2) >= 0) {
+my $marker_v3 = "// rterm mac-host patch v3";
+if (index($src, $marker_v3) >= 0) {
     exit 0;
 }
 
@@ -32,7 +33,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -346,6 +347,8 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
+if (index($src, $marker_v2) < 0) {
+
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
 OLD
@@ -377,6 +380,28 @@ fn event_text_scalar(host: u64, ev: u64) -> u32 needs { std.Unsafe, MacGfx, CLib
         rs.sel_characters
     }
     let ns = opt_p(MacGfx.msg_u64_0(rs.f_msg, pv(ev), pv(chars_sel)))
+NEW
+
+}
+
+# v3: do not hand already-translated key events to AppKit, which beeps for
+# unhandled Return/Enter keyDowns in the key window.
+replace_once(<<'OLD', <<'NEW', 'v3 marker');
+// rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
+OLD
+// rterm mac-host patch v3: autorelease pools, live resize, chord text, key beep fix and EV_RESIZE.
+NEW
+
+replace_once(<<'OLD', <<'NEW', 'skip AppKit send_event for key events');
+            AppKit.send_event(app, ev)
+        }
+        AppKit.update_windows(app)
+OLD
+            if !(t == 10u64 || t == 11u64) {
+                AppKit.send_event(app, ev)
+            }
+        }
+        AppKit.update_windows(app)
 NEW
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";
