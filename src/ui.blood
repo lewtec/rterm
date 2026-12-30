@@ -126,10 +126,6 @@ pub struct LivePane {
     pub verbose_log: Option<str>,
     pub log_seen: u64,
     pub saw_output: bool,
-    pub resize_pending_size: Option<vt.GridSize>,
-    pub resize_pending_pixels: Option<vt.PixelSize>,
-    pub resize_pending_bytes: Option<std.bytes.Bytes>,
-    pub resize_pending_deadline_ns: u64,
 }
 
 pub struct RtermUi {
@@ -152,6 +148,10 @@ pub struct RtermUi {
     pub pending_width: f32,
     pub pending_height: f32,
     pub pending_resize: bool,
+    pub resize_preview_active: bool,
+    pub resize_deadline_ns: u64,
+    pub resize_committed_w: f32,
+    pub resize_committed_h: f32,
     pub last_view_w: f32,
     pub last_view_h: f32,
     pub last_fs_poll_ns: u64,
@@ -191,6 +191,10 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         pending_width: 0.0f32,
         pending_height: 0.0f32,
         pending_resize: false,
+        resize_preview_active: false,
+        resize_deadline_ns: 0u64,
+        resize_committed_w: 0.0f32,
+        resize_committed_h: 0.0f32,
         last_view_w: 0.0f32,
         last_view_h: 0.0f32,
         last_fs_poll_ns: 0u64,
@@ -237,6 +241,17 @@ fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
         descent,
         pad_x: 0.0f32,
         pad_y: 0.0f32,
+    }
+}
+
+fn rterm_metrics_scaled(base: ui.terminal.CellMetrics, scale: f32) -> ui.terminal.CellMetrics {
+    ui.terminal.CellMetrics {
+        cell_w: base.cell_w * scale,
+        cell_h: base.cell_h * scale,
+        ascent: base.ascent * scale,
+        descent: base.descent * scale,
+        pad_x: base.pad_x * scale,
+        pad_y: base.pad_y * scale,
     }
 }
 
@@ -494,6 +509,8 @@ fn reset_pane_view(mut state: RtermUi, had_live: bool) {
     state.last_view_w = -1.0f32
     state.last_view_h = -1.0f32
     state.pending_resize = false
+    state.resize_preview_active = false
+    state.resize_deadline_ns = 0u64
     state.last_log_poll_ns = 0u64
     state.wheel_accum_y = 0.0f32
     state.focus_attempts = 0u8
@@ -509,6 +526,8 @@ fn resume_pane_page(mut state: RtermUi) {
     state.last_view_w = -1.0f32
     state.last_view_h = -1.0f32
     state.pending_resize = false
+    state.resize_preview_active = false
+    state.resize_deadline_ns = 0u64
     state.last_log_poll_ns = 0u64
     state.wheel_accum_y = 0.0f32
     state.pane_focused = false
@@ -738,10 +757,6 @@ fn attach_place(
         verbose_log: verbose,
         log_seen: 0u64,
         saw_output: false,
-        resize_pending_size: .None,
-        resize_pending_pixels: .None,
-        resize_pending_bytes: .None,
-        resize_pending_deadline_ns: 0u64,
     })
     reset_pane_view(mut state, true)
     state.notice = .None
@@ -926,25 +941,33 @@ fn poll_entry(
 } {
     let host = state.host
     let changed = false
-    // Commit the last client-side resize to the PTY only after the window resize
-    // settles, so live resize never floods the session with SIGWINCH storms.
-    if entry.resize_pending_size is .Some(size) && now_ns >= entry.resize_pending_deadline_ns {
-        let commit: Vec<ui.terminal.PaneAction> = Vec.new()
-        match std.mem.replace(mut entry.resize_pending_bytes, Option<std.bytes.Bytes>.None) {
-            .Some(bytes) => commit.push(.SendBytes(move bytes)),
-            .None => (),
-        }
-        commit.push(.ResizePty { size, pixels: entry.resize_pending_pixels })
-        entry.resize_pending_size = .None
-        entry.resize_pending_pixels = .None
-        entry.resize_pending_deadline_ns = 0u64
-        entry = handle_pane_actions(move entry, host, move commit, now_ns)
-        changed = true
-    }
     if active && state.pending_resize {
         state.pending_resize = false
-        // Reflow the local canvas immediately each frame, but hold the PTY resize
-        // until the resize deadline expires without new frame changes.
+        // While the window is moving, keep the old terminal grid/PTY intact and
+        // only shrink the rendered terminal canvas to fit. The real reflow and
+        // PTY resize happen once the resize settles.
+        let base_w = if state.resize_committed_w > 1.0f32 && state.resize_committed_h > 1.0f32 { state.resize_committed_w } else { state.pending_width }
+        let base_h = if state.resize_committed_w > 1.0f32 && state.resize_committed_h > 1.0f32 { state.resize_committed_h } else { state.pending_height }
+        let base_metrics = rterm_metrics(state, base_w, base_h)
+        let sx = state.pending_width / base_w
+        let sy = state.pending_height / base_h
+        let raw_scale = if sx < sy { sx } else { sy }
+        let clamped = if !std.f32.is_finite(raw_scale) || raw_scale < 0.1f32 {
+            0.1f32
+        } else if raw_scale > 1.0f32 {
+            1.0f32
+        } else {
+            raw_scale
+        }
+        let preview_metrics = rterm_metrics_scaled(base_metrics, clamped)
+        entry.pane.set_metrics(preview_metrics, state.font_size_pt * clamped)
+        entry.pane.flush_snapshot()
+        state.resize_preview_active = true
+        state.resize_deadline_ns = now_ns + RESIZE_SETTLE_NS
+        changed = true
+    }
+    if active && state.resize_preview_active && now_ns >= state.resize_deadline_ns {
+        state.resize_preview_active = false
         let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
         entry.pane.set_metrics(rterm_metrics(state, state.pending_width, state.pending_height), state.font_size_pt)
         let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
@@ -959,24 +982,10 @@ fn poll_entry(
         entry = handle_pane_actions(move entry, host, move resize_actions, now_ns)
         let resize_tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
         entry.pane.tick(now_ns, mut resize_tick_actions)
-        let drained_resize = std.mem.replace(mut resize_tick_actions, Vec.new<ui.terminal.PaneAction>())
-        for action in move drained_resize {
-            match move action {
-                .ResizePty { size, pixels } => {
-                    entry.resize_pending_size = .Some(size)
-                    entry.resize_pending_pixels = pixels
-                    entry.resize_pending_deadline_ns = now_ns + RESIZE_SETTLE_NS
-                },
-                .SendBytes(bytes) => {
-                    entry.resize_pending_bytes = .Some(move bytes)
-                },
-                .OpenLink(_) | .CopyText(_) | .RequestPaste | .Bell | .TitleChanged(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => (),
-            }
-        }
-        if entry.resize_pending_size is .Some(_) {
-            entry.resize_pending_deadline_ns = now_ns + RESIZE_SETTLE_NS
-        }
+        entry = handle_pane_actions(move entry, host, move resize_tick_actions, now_ns)
         entry.pane.flush_snapshot()
+        state.resize_committed_w = state.pending_width
+        state.resize_committed_h = state.pending_height
         changed = true
     }
     std.bytes.Bytes.clear(mut state.rx)
