@@ -12,6 +12,7 @@ Package {
         Dep { name: "motion", source: .Blood }
         Dep { name: "vt", source: .Blood }
         Dep { name: "pty", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
     ]
     grants: [
         Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

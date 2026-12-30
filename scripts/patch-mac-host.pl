@@ -21,7 +21,9 @@ my $marker_v1 = "// rterm mac-host patch v1";
 my $marker_v2 = "// rterm mac-host patch v2";
 my $marker_v3 = "// rterm mac-host patch v3";
 my $marker_v4 = "// rterm mac-host patch v4";
-if (index($src, $marker_v4) >= 0) {
+my $marker_v5 = "// rterm mac-host patch v5";
+my $marker_v6 = "// rterm mac-host patch v6";
+if (index($src, $marker_v6) >= 0) {
     exit 0;
 }
 
@@ -34,7 +36,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -348,7 +350,7 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
@@ -387,7 +389,7 @@ NEW
 
 # v3: do not hand already-translated key events to AppKit, which beeps for
 # unhandled Return/Enter keyDowns in the key window.
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v3 marker');
 // rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
@@ -445,6 +447,502 @@ OLD
         }
         if st.render != 0u64 && st.events_len < 8u32 {
 NEW
+
+# v5: render uploaded RGBA images (real app icon) through CoreGraphics.
+replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
+// rterm mac-host patch v4: autorelease pools, live resize, chord text, no key beep, close quits.
+OLDV5
+// rterm mac-host patch v5: autorelease pools, live resize, chord text, images and close quit.
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'HostState image fields');
+    pub events_len: u32,
+    pub render: u64,
+    pub events: [HostEvent; 8],
+OLDV5
+    pub events_len: u32,
+    pub render: u64,
+    pub img_id: u64,
+    pub img_data: u64,
+    pub img_w: u64,
+    pub img_h: u64,
+    pub events: [HostEvent; 8],
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'RenderState image fields');
+    pub cg_text_pos: u64 = 0u64
+OLDV5
+    pub cg_text_pos: u64 = 0u64
+    pub cg_data_provider: u64 = 0u64
+    pub cg_image_create: u64 = 0u64
+    pub cg_draw_image: u64 = 0u64
+    pub cg_set_alpha: u64 = 0u64
+    pub cg_set_interp: u64 = 0u64
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'MacGfx image indirects');
+    @indirect fn msg_value_get(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, out: std.ffi.MutPtr<()>, size: std.ffi.CULong);
+}
+OLDV5
+    @indirect fn msg_value_get(fp: u64, recv: std.ffi.Ptr<()>, sel: std.ffi.Ptr<()>, out: std.ffi.MutPtr<()>, size: std.ffi.CULong);
+    @indirect fn data_provider(fp: u64, info: std.ffi.Ptr<()>, data: std.ffi.Ptr<u8>, size: std.ffi.CSize, release: std.ffi.Ptr<()>) -> Option<std.ffi.Ptr<()>>;
+    @indirect fn image_create(fp: u64, w: std.ffi.CSize, h: std.ffi.CSize, bpc: std.ffi.CSize, bpp: std.ffi.CSize, bpr: std.ffi.CSize, space: std.ffi.Ptr<()>, bitmap_info: u32, provider: std.ffi.Ptr<()>, decode: std.ffi.Ptr<()>, interpolate: u32, intent: u32) -> Option<std.ffi.Ptr<()>>;
+    @indirect fn draw_image(fp: u64, ctx: std.ffi.Ptr<()>, rect: NsRect, image: std.ffi.Ptr<()>);
+    @indirect fn set_alpha(fp: u64, ctx: std.ffi.Ptr<()>, a: f64);
+    @indirect fn set_interp(fp: u64, ctx: std.ffi.Ptr<()>, quality: u32);
+}
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'create_render image symbols');
+    rs.cg_text_pos = dlsym_tok(lib_cg, std.ffi.cstr_static("CGContextSetTextPosition"))
+OLDV5
+    rs.cg_text_pos = dlsym_tok(lib_cg, std.ffi.cstr_static("CGContextSetTextPosition"))
+    rs.cg_data_provider = dlsym_tok(lib_cg, std.ffi.cstr_static("CGDataProviderCreateWithData"))
+    rs.cg_image_create = dlsym_tok(lib_cg, std.ffi.cstr_static("CGImageCreate"))
+    rs.cg_draw_image = dlsym_tok(lib_cg, std.ffi.cstr_static("CGContextDrawImage"))
+    rs.cg_set_alpha = dlsym_tok(lib_cg, std.ffi.cstr_static("CGContextSetAlpha"))
+    rs.cg_set_interp = dlsym_tok(lib_cg, std.ffi.cstr_static("CGContextSetInterpolationQuality"))
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'make_state image init');
+        events_len: 0u32
+        render: 0u64
+        events: [zero, zero, zero, zero, zero, zero, zero, zero]
+OLDV5
+        events_len: 0u32
+        render: 0u64
+        img_id: 0u64
+        img_data: 0u64
+        img_w: 0u64
+        img_h: 0u64
+        events: [zero, zero, zero, zero, zero, zero, zero, zero]
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'insert draw_image_mac');
+fn present_render(rs: RenderState, quads: [QuadInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect]) needs { MacGfx, CLib, std.Unsafe } {
+    if rs.ctx == 0u64 { return }
+OLDV5
+fn draw_image_mac(rs: RenderState, b: [u8], clips: [ClipRect], clip_count: u64, img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, std.Unsafe } {
+    let rx = b_f32(b, 0u64).to_f64()
+    let ry = b_f32(b, 4u64).to_f64()
+    let rw = b_f32(b, 8u64).to_f64()
+    let rh = b_f32(b, 12u64).to_f64()
+    if !(rw > 0.5) || !(rh > 0.5) { return }
+    let iid = b_u32(b, 56u64).to_u64()
+    if img_id == 0u64 || iid != img_id || img_data == 0u64 || img_w == 0u64 || img_h == 0u64 { return }
+    if rs.space == 0u64 || rs.cg_data_provider == 0u64 || rs.cg_image_create == 0u64 || rs.cg_draw_image == 0u64 { return }
+    let flags = b_u32(b, 60u64)
+    let has_clip = false
+    let clx = 0.0
+    let cly = 0.0
+    let clw = 0.0
+    let clh = 0.0
+    let cr0 = 0.0f32
+    let cr1 = 0.0f32
+    let cr2 = 0.0f32
+    let cr3 = 0.0f32
+    if (flags & 32u32) != 0u32 {
+        let ci = (flags >> 16u32).to_u64()
+        if ci >= clip_count { return }
+        let cb = clips[ci].b
+        let x = b_f32(cb, 0u64)
+        let y = b_f32(cb, 4u64)
+        let w = b_f32(cb, 8u64)
+        let h = b_f32(cb, 12u64)
+        if x != 0.0f32 || y != 0.0f32 || w != 0.0f32 || h != 0.0f32 {
+            if !(w > 0.0f32) || !(h > 0.0f32) { return }
+            has_clip = true
+            clx = x.to_f64()
+            cly = y.to_f64()
+            clw = w.to_f64()
+            clh = h.to_f64()
+            cr0 = b_f32(cb, 16u64)
+            cr1 = b_f32(cb, 20u64)
+            cr2 = b_f32(cb, 24u64)
+            cr3 = b_f32(cb, 28u64)
+        }
+    } else {
+        let c0 = b_f32(b, 16u64)
+        let c1 = b_f32(b, 20u64)
+        let c2 = b_f32(b, 24u64)
+        let c3 = b_f32(b, 28u64)
+        if c0 != 0.0f32 || c1 != 0.0f32 || c2 != 0.0f32 || c3 != 0.0f32 {
+            if !(c2 > 0.0f32) || !(c3 > 0.0f32) { return }
+            has_clip = true
+            clx = c0.to_f64()
+            cly = c1.to_f64()
+            clw = c2.to_f64()
+            clh = c3.to_f64()
+        }
+    }
+    let size_bytes = img_w * img_h * 4u64
+    let provider = opt_p(MacGfx.data_provider(rs.cg_data_provider, p_at<()>(0u64), p_at<u8>(img_data), std.ffi.CSize.from_u64(size_bytes), p_at<()>(0u64)))
+    if provider == 0u64 { return }
+    let cgimg = opt_p(MacGfx.image_create(rs.cg_image_create, std.ffi.CSize.from_u64(img_w), std.ffi.CSize.from_u64(img_h), std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(32u64), std.ffi.CSize.from_u64(img_w * 4u64), pv(rs.space), 1u32 | (4u32 << 12u32), pv(provider), p_at<()>(0u64), 0u32, 0u32))
+    if cgimg == 0u64 {
+        MacGfx.cf_release(rs.cf_release, pv(provider))
+        return
+    }
+    MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+    if has_clip { apply_clip(rs, clx, cly, clw, clh, cr0, cr1, cr2, cr3) }
+    let y_bottom = rs.h.to_f64() - (ry + rh)
+    MacGfx.draw_image(rs.cg_draw_image, pv(rs.ctx), NsRect { x: rx, y: y_bottom, w: rw, h: rh }, pv(cgimg))
+    MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx))
+    MacGfx.cf_release(rs.cf_release, pv(cgimg))
+    MacGfx.cf_release(rs.cf_release, pv(provider))
+}
+
+fn present_render(rs: RenderState, quads: [QuadInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect]) needs { MacGfx, CLib, std.Unsafe } {
+    if rs.ctx == 0u64 { return }
+NEWV5
+
+replace_once(<<'OLDV5', <<'NEWV5', 'image upload and release');
+@c_fn("blood_ui_image")
+pub fn image(host: u64, id: u64, rgba: [u8], w: u64, h: u64) -> u64 { let _ = (host, rgba, w, h); id }
+@c_fn("blood_ui_image_release")
+pub fn release_image(host: u64, id: u64) -> u64 { let _ = (host, id); 0u64 }
+OLDV5
+@c_fn("blood_ui_image")
+pub fn image(host: u64, id: u64, rgba: [u8], w: u64, h: u64) -> u64 {
+    provide { std.Unsafe, CLib } {
+        if host == 0u64 || w == 0u64 || h == 0u64 || w > 8192u64 || h > 8192u64 { return id }
+        let need = w * h * 4u64
+        if rgba.len < need { return id }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.img_data != 0u64 { free_raw(st.img_data) }
+        let data = cmalloc(need)
+        if data.raw() == 0u64 { st.img_data = 0u64; st.img_id = 0u64; sp.write(st); return 0u64 }
+        let i = 0u64
+        while i < w * h {
+            let o = i * 4u64
+            let r = rgba[o].to_u32()
+            let g = rgba[o + 1u64].to_u32()
+            let b = rgba[o + 2u64].to_u32()
+            let a = rgba[o + 3u64].to_u32()
+            data.write_at(o, ((r * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 1u64, ((g * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 2u64, ((b * a + 127u32) / 255u32).to_u8())
+            data.write_at(o + 3u64, a.to_u8())
+            i += 1u64
+        }
+        let use_id = if id == 0u64 { 1u64 } else { id }
+        st.img_id = use_id
+        st.img_data = data.raw()
+        st.img_w = w
+        st.img_h = h
+        sp.write(st)
+        use_id
+    }
+}
+@c_fn("blood_ui_image_release")
+pub fn release_image(host: u64, id: u64) -> u64 {
+    provide { std.Unsafe, CLib } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.img_id == id && st.img_data != 0u64 {
+            free_raw(st.img_data)
+            st.img_data = 0u64
+            st.img_id = 0u64
+            sp.write(st)
+            return 1u64
+        }
+        0u64
+    }
+}
+NEWV5
+
+# v6: two-layer rendering (base then overlay), draw bands, and frosted backdrop blur.
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
+// rterm mac-host patch v5: autorelease pools, live resize, chord text, images and close quit.
+OLDV6
+// rterm mac-host patch v6: autorelease pools, live resize, chords, images, layers, frosted blur.
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 helpers');
+fn draw_image_mac(rs: RenderState, b: [u8], clips: [ClipRect], clip_count: u64, img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, std.Unsafe } {
+OLDV6
+fn prim_layer_quad(b: [u8]) -> u64 {
+    if (b_u32(b, 36u64) & 4u32) != 0u32 { 1u64 } else { 0u64 }
+}
+fn prim_band_quad(b: [u8]) -> u64 {
+    ((b_u32(b, 36u64) >> 8u32) & 0xFFu32).to_u64()
+}
+fn prim_layer_image(b: [u8]) -> u64 {
+    if (b_u32(b, 60u64) & 4u32) != 0u32 { 1u64 } else { 0u64 }
+}
+fn prim_band_image(b: [u8]) -> u64 {
+    ((b_u32(b, 60u64) >> 8u32) & 0xFFu32).to_u64()
+}
+fn prim_layer_run(b: [u8]) -> u64 {
+    if (b[43] & 128u8) != 0u8 { 1u64 } else { 0u64 }
+}
+fn prim_band_run(b: [u8]) -> u64 {
+    if (b[43] & 8u8) != 0u8 {
+        (b_u32(b, 20u64) & 0xFFu32).to_u64()
+    } else {
+        0u64
+    }
+}
+
+fn draw_frost_mac(rs: RenderState, b: [u8], clips: [ClipRect], clip_count: u64, blur_img: u64) needs { MacGfx, std.Unsafe } {
+    let flags = b_u32(b, 36u64)
+    if (flags & 16u32) == 0u32 { return }
+    let frost_a = b_half(b, 54u64).to_f64()
+    if !(frost_a > 0.004) || blur_img == 0u64 { return }
+    let rx = b_f32(b, 0u64).to_f64()
+    let ry = b_f32(b, 4u64).to_f64()
+    let rw = b_f32(b, 8u64).to_f64()
+    let rh = b_f32(b, 12u64).to_f64()
+    if !(rw > 1.0) || !(rh > 1.0) { return }
+    let rtl = b_half(b, 40u64)
+    let rtr = b_half(b, 42u64)
+    let rbr = b_half(b, 44u64)
+    let rbl = b_half(b, 46u64)
+    MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+    let has_clip = false
+    let clx = 0.0
+    let cly = 0.0
+    let clw = 0.0
+    let clh = 0.0
+    let cr0 = 0.0f32
+    let cr1 = 0.0f32
+    let cr2 = 0.0f32
+    let cr3 = 0.0f32
+    if (flags & 32u32) != 0u32 {
+        let ci = (flags >> 16u32).to_u64()
+        if ci >= clip_count { MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx)); return }
+        let cb = clips[ci].b
+        let x = b_f32(cb, 0u64)
+        let y = b_f32(cb, 4u64)
+        let w = b_f32(cb, 8u64)
+        let h = b_f32(cb, 12u64)
+        if x != 0.0f32 || y != 0.0f32 || w != 0.0f32 || h != 0.0f32 {
+            if !(w > 0.0f32) || !(h > 0.0f32) { MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx)); return }
+            has_clip = true
+            clx = x.to_f64()
+            cly = y.to_f64()
+            clw = w.to_f64()
+            clh = h.to_f64()
+            cr0 = b_f32(cb, 16u64)
+            cr1 = b_f32(cb, 20u64)
+            cr2 = b_f32(cb, 24u64)
+            cr3 = b_f32(cb, 28u64)
+        }
+    } else {
+        let c0 = b_f32(b, 16u64)
+        let c1 = b_f32(b, 20u64)
+        let c2 = b_f32(b, 24u64)
+        let c3 = b_f32(b, 28u64)
+        if c0 != 0.0f32 || c1 != 0.0f32 || c2 != 0.0f32 || c3 != 0.0f32 {
+            if !(c2 > 0.0f32) || !(c3 > 0.0f32) { MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx)); return }
+            has_clip = true
+            clx = c0.to_f64()
+            cly = c1.to_f64()
+            clw = c2.to_f64()
+            clh = c3.to_f64()
+        }
+    }
+    if has_clip { apply_clip(rs, clx, cly, clw, clh, cr0, cr1, cr2, cr3) }
+    apply_clip(rs, rx, ry, rw, rh, rtl, rtr, rbr, rbl)
+    if rs.cg_set_alpha != 0u64 { MacGfx.set_alpha(rs.cg_set_alpha, pv(rs.ctx), frost_a) }
+    if rs.cg_set_interp != 0u64 { MacGfx.set_interp(rs.cg_set_interp, pv(rs.ctx), 2u32) }
+    MacGfx.draw_image(rs.cg_draw_image, pv(rs.ctx), NsRect { x: 0.0, y: 0.0, w: rs.w.to_f64(), h: rs.h.to_f64() }, pv(blur_img))
+    MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx))
+}
+
+fn present_layer_mac(rs: RenderState, layer: u64, max_band: u64,
+    quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect],
+    img_id: u64, img_data: u64, img_w: u64, img_h: u64, blur_img: u64) needs { MacGfx, CLib, std.Unsafe } {
+    let band = 0u64
+    while band <= max_band {
+        let qi = 0u64
+        while qi < quads.len {
+            let qb = quads[qi].b
+            if prim_layer_quad(qb) == layer && prim_band_quad(qb) == band {
+                if layer == 1u64 { draw_frost_mac(rs, qb, clips, clips.len, blur_img) }
+                draw_quad(rs, qb, clips, clips.len)
+            }
+            qi += 1u64
+        }
+        let ii = 0u64
+        while ii < images.len {
+            let ib = images[ii].b
+            if prim_layer_image(ib) == layer && prim_band_image(ib) == band {
+                draw_image_mac(rs, ib, clips, clips.len, img_id, img_data, img_w, img_h)
+            }
+            ii += 1u64
+        }
+        let ri = 0u64
+        while ri < runs.len {
+            let rb = runs[ri].b
+            if prim_layer_run(rb) == layer && prim_band_run(rb) == band {
+                draw_run(rs, rb, clips, clips.len, text_bytes)
+            }
+            ri += 1u64
+        }
+        band += 1u64
+    }
+}
+
+fn present_layers(rs: RenderState, quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect], img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, CLib, std.Unsafe } {
+    if rs.ctx == 0u64 { return }
+    let w = rs.w.to_f64()
+    let h = rs.h.to_f64()
+    let max_band = 0u64
+    let has_overlay = false
+    let has_frost = false
+    let qn = 0u64
+    while qn < quads.len {
+        let qb = quads[qn].b
+        let layer = prim_layer_quad(qb)
+        let band = prim_band_quad(qb)
+        if band > max_band { max_band = band }
+        if layer == 1u64 {
+            has_overlay = true
+            if (b_u32(qb, 36u64) & 16u32) != 0u32 && b_half(qb, 54u64) > 0.004f32 { has_frost = true }
+        }
+        qn += 1u64
+    }
+    let in_ = 0u64
+    while in_ < images.len {
+        let ib = images[in_].b
+        let band = prim_band_image(ib)
+        if band > max_band { max_band = band }
+        if prim_layer_image(ib) == 1u64 { has_overlay = true }
+        in_ += 1u64
+    }
+    let rn = 0u64
+    while rn < runs.len {
+        let rb = runs[rn].b
+        let band = prim_band_run(rb)
+        if band > max_band { max_band = band }
+        if prim_layer_run(rb) == 1u64 { has_overlay = true }
+        rn += 1u64
+    }
+    MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+    MacGfx.clear_rect(rs.cg_clear_rect, pv(rs.ctx), 0.0, 0.0, w, h)
+    MacGfx.set_rgb_fill(rs.cg_rgb_fill, pv(rs.ctx), 0.11, 0.11, 0.12, 1.0)
+    MacGfx.fill_rect(rs.cg_fill_rect, pv(rs.ctx), 0.0, 0.0, w, h)
+    present_layer_mac(rs, 0u64, max_band, quads, images, runs, text_bytes, clips, img_id, img_data, img_w, img_h, 0u64)
+    if has_overlay {
+        let base_img = opt_p(MacGfx.bitmap_image(rs.cg_bitmap_image, pv(rs.ctx)))
+        let blur_img = 0u64
+        let blur_ctx = 0u64
+        if base_img != 0u64 && has_frost && rs.cg_bitmap_ctx_create != 0u64 {
+            let pw = rs.w * 2u64
+            let ph = rs.h * 2u64
+            let bw_u = pw / 6u64
+            let bh_u = ph / 6u64
+            let bw = if bw_u == 0u64 { 1u64 } else { bw_u }
+            let bh = if bh_u == 0u64 { 1u64 } else { bh_u }
+            blur_ctx = opt_p(MacGfx.bitmap_ctx_create(rs.cg_bitmap_ctx_create, Option<std.ffi.MutPtr<()>>.None, std.ffi.CSize.from_u64(bw), std.ffi.CSize.from_u64(bh), std.ffi.CSize.from_u64(8u64), std.ffi.CSize.from_u64(0u64), pv(rs.space), 1u32 | (4u32 << 12u32)))
+            if blur_ctx != 0u64 {
+                if rs.cg_set_interp != 0u64 { MacGfx.set_interp(rs.cg_set_interp, pv(blur_ctx), 4u32) }
+                MacGfx.draw_image(rs.cg_draw_image, pv(blur_ctx), NsRect { x: 0.0, y: 0.0, w: bw.to_f64(), h: bh.to_f64() }, pv(base_img))
+                blur_img = opt_p(MacGfx.bitmap_image(rs.cg_bitmap_image, pv(blur_ctx)))
+            }
+        }
+        present_layer_mac(rs, 1u64, max_band, quads, images, runs, text_bytes, clips, img_id, img_data, img_w, img_h, blur_img)
+        if blur_img != 0u64 { MacGfx.cf_release(rs.cf_release, pv(blur_img)) }
+        if blur_ctx != 0u64 { MacGfx.cf_release(rs.cf_release, pv(blur_ctx)) }
+        if base_img != 0u64 { MacGfx.cf_release(rs.cf_release, pv(base_img)) }
+    }
+    let cgimg = opt_p(MacGfx.bitmap_image(rs.cg_bitmap_image, pv(rs.ctx)))
+    if cgimg != 0u64 && rs.view != 0u64 {
+        let obj = opt_p(MacGfx.msg_u64_0(rs.f_msg, pv(rs.cls_nsimage), pv(rs.sel_alloc)))
+        if obj != 0u64 {
+            let img = opt_p(MacGfx.msg_image_init(rs.f_msg, pv(obj), pv(rs.sel_init_image), pv(cgimg), w, h))
+            if img != 0u64 {
+                MacGfx.msg_void_1(rs.f_msg, pv(rs.view), pv(rs.sel_set_image), pv(img))
+                MacGfx.msg_void_0(rs.f_msg, pv(img), pv(rs.sel_release))
+            }
+        }
+        MacGfx.cf_release(rs.cf_release, pv(cgimg))
+    }
+    MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx))
+}
+
+fn draw_image_mac(rs: RenderState, b: [u8], clips: [ClipRect], clip_count: u64, img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, std.Unsafe } {
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 replace present_render');
+fn present_render(rs: RenderState, quads: [QuadInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect]) needs { MacGfx, CLib, std.Unsafe } {
+    if rs.ctx == 0u64 { return }
+    MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+    let w = rs.w.to_f64()
+    let h = rs.h.to_f64()
+    MacGfx.clear_rect(rs.cg_clear_rect, pv(rs.ctx), 0.0, 0.0, w, h)
+    MacGfx.set_rgb_fill(rs.cg_rgb_fill, pv(rs.ctx), 0.11, 0.11, 0.12, 1.0)
+    MacGfx.fill_rect(rs.cg_fill_rect, pv(rs.ctx), 0.0, 0.0, w, h)
+    let i = 0u64
+    while i < quads.len {
+        draw_quad(rs, quads[i].b, clips, clips.len)
+        i += 1u64
+    }
+    let j = 0u64
+    while j < runs.len {
+        draw_run(rs, runs[j].b, clips, clips.len, text_bytes)
+        j += 1u64
+    }
+    let cgimg = opt_p(MacGfx.bitmap_image(rs.cg_bitmap_image, pv(rs.ctx)))
+    if cgimg != 0u64 && rs.view != 0u64 {
+        let obj = opt_p(MacGfx.msg_u64_0(rs.f_msg, pv(rs.cls_nsimage), pv(rs.sel_alloc)))
+        if obj != 0u64 {
+            let img = opt_p(MacGfx.msg_image_init(rs.f_msg, pv(obj), pv(rs.sel_init_image), pv(cgimg), w, h))
+            if img != 0u64 {
+                MacGfx.msg_void_1(rs.f_msg, pv(rs.view), pv(rs.sel_set_image), pv(img))
+                MacGfx.msg_void_0(rs.f_msg, pv(img), pv(rs.sel_release))
+            }
+        }
+        MacGfx.cf_release(rs.cf_release, pv(cgimg))
+    }
+    MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx))
+}
+OLDV6
+fn present_render(rs: RenderState, quads: [QuadInst], images: [ImageInst], runs: [TextRun], text_bytes: [u8], clips: [ClipRect], img_id: u64, img_data: u64, img_w: u64, img_h: u64) needs { MacGfx, CLib, std.Unsafe } {
+    present_layers(rs, quads, images, runs, text_bytes, clips, img_id, img_data, img_w, img_h)
+}
+NEWV6
+
+replace_once(<<'OLDV6', <<'NEWV6', 'v6 present_frame params');
+@c_fn("blood_ui_present_frame")
+pub fn present_frame(host: u64, quads: [QuadInst], tris: [TriInst], icons: [u8], runs: [TextRun], text_bytes: [u8], strokes: [u8], images: [ImageInst], clips: [ClipRect], flags: u64, sidebar_w_milli: u64) -> u64 {
+    let _ = (tris, icons, strokes, images, flags, sidebar_w_milli)
+    provide { std.Unsafe } {
+    provide { MacGfx, CLib } {
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.render == 0u64 { return 0u64 }
+        let rs = read_render(st.render)
+        present_render(rs, quads, runs, text_bytes, clips)
+        1u64
+    }
+    }
+}
+OLDV6
+@c_fn("blood_ui_present_frame")
+pub fn present_frame(host: u64, quads: [QuadInst], tris: [TriInst], icons: [u8], runs: [TextRun], text_bytes: [u8], strokes: [u8], images: [ImageInst], clips: [ClipRect], flags: u64, sidebar_w_milli: u64) -> u64 {
+    let _ = (tris, icons, strokes, flags, sidebar_w_milli)
+    provide { std.Unsafe } {
+    provide { MacGfx, CLib } {
+        let pool = CLib.autorelease_pool_push()
+        defer CLib.autorelease_pool_pop(pool)
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.render == 0u64 { return 0u64 }
+        let rs = read_render(st.render)
+        present_render(rs, quads, images, runs, text_bytes, clips, st.img_id, st.img_data, st.img_w, st.img_h)
+        1u64
+    }
+    }
+}
+NEWV6
 
 open my $out, '>:raw', $path or die "cannot write $path: $!\n";
 print {$out} $src;

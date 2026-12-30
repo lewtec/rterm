@@ -34,9 +34,17 @@ pub enum Msg {
     RevealCatalog,
     ReloadCatalog,
     ToggleRoutes,
-    ToggleMore,
     UseRoute(u64),
     CloseNotice,
+    OpenSettings,
+    CloseSettings,
+    SettingsTab(u8),
+    SettingsEditPlace(u64),
+    SettingsDeletePlace(u64),
+    SettingsMovePlace { index: u64, delta: i64 },
+    TabMenuOpen { index: u64, x: f32, y: f32 },
+    TabMenuClose,
+    TabMenuAction { index: u64, action: u8 },
     PaneKey {
         code: KeyCode,
         shift: bool,
@@ -72,6 +80,18 @@ pub enum Msg {
     NewSessionCancel,
 }
 
+/// The single active modal layer. The main terminal stays mounted underneath
+/// on the base layer; this model decides which overlay layer renders on top.
+@derive(Eq, Copy)
+pub enum Overlay {
+    None,
+    Settings,
+    Routes,
+    NewSession,
+    Editor,
+    TabMenu { index: u64, x: f32, y: f32 },
+}
+
 pub struct LivePane {
     pub place_id: std.Uuid,
     pub generation: u32,
@@ -88,9 +108,8 @@ pub struct RtermUi {
     pub parked: Vec<LivePane>,
     pub rx: std.bytes.Bytes,
     pub notice: Option<str>,
-    pub show_routes: bool,
-    pub show_more: bool,
-    pub new_session_open: bool,
+    pub overlay: Overlay,
+    pub settings_tab: u8,
     pub new_session_backend: rterm.Backend,
     pub new_session_name: str,
     pub new_route_host: str,
@@ -110,6 +129,7 @@ pub struct RtermUi {
     pub font_cell_w: f32,
     pub font_ascent: f32,
     pub font_descent: f32,
+    pub icon_image: ui.ImageId,
 }
 
 pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
@@ -119,9 +139,8 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         parked: Vec.new<LivePane>(),
         rx: std.bytes.Bytes.with_capacity(65536u64),
         notice: .None,
-        show_routes: false,
-        show_more: false,
-        new_session_open: false,
+        overlay: .None,
+        settings_tab: 0u8,
         new_session_backend: rterm.Backend.Tmux,
         new_session_name: "",
         new_route_host: "",
@@ -141,6 +160,7 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         font_cell_w: 8.4f32,
         font_ascent: 12.0f32,
         font_descent: 4.0f32,
+        icon_image: ui.ImageId.none(),
     }
     ui
 }
@@ -186,10 +206,15 @@ fn pane_focus_id() -> ui.Id {
     ui.key("root").child("main").child("pane_area").child("pane_stack").child("pane_host")
 }
 
-fn pane_can_focus(state: RtermUi) -> bool {
-    if state.store.editor is .Some(_) || state.new_session_open || state.show_routes || state.show_more {
-        return false
+fn overlay_is_none(state: RtermUi) -> bool {
+    match state.overlay {
+        .None => true,
+        _ => false,
     }
+}
+
+fn pane_can_focus(state: RtermUi) -> bool {
+    if !overlay_is_none(state) { return false }
     match state.live {
         .Some(entry) => state.store.selected_id == .Some(entry.place_id),
         .None => false,
@@ -303,6 +328,47 @@ fn reset_pane_view(mut state: RtermUi, had_live: bool) {
     } else {
         state.want_focus_pane = false
     }
+}
+
+fn resume_pane_page(mut state: RtermUi) {
+    state.last_view_w = -1.0f32
+    state.last_view_h = -1.0f32
+    state.pending_resize = false
+    state.last_log_poll_ns = 0u64
+    state.wheel_accum_y = 0.0f32
+    state.pane_focused = false
+    state.want_focus_pane = true
+    state.focus_attempts = 0u8
+}
+
+fn begin_edit_place(mut state: RtermUi, index: u64) {
+    if index >= state.store.places.len() {
+        return
+    }
+    let place = state.store.places[index].clone()
+    state.store.begin_edit(place)
+    state.new_route_host = ""
+    state.new_route_kind = rterm.route.RouteKind.Direct
+    state.overlay = .Editor
+}
+
+fn begin_new_session_for(mut state: RtermUi, index: u64) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    if index < state.store.places.len() {
+        state.store.select_place_at(index)
+        ensure_selected_live(mut state, .None)
+    }
+    state.overlay = .NewSession
+    state.new_session_backend = rterm.Backend.Tmux
+    state.new_session_name = ""
 }
 
 fn ensure_selected_live(
@@ -769,25 +835,23 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.last_fs_poll_ns = std.sys.Clock.now()
         },
         .Select(index) => {
+            let had_overlay = !overlay_is_none(state)
+            state.overlay = .None
             state.store.select_place_at(index)
-            state.show_routes = false
-            state.show_more = false
             ensure_selected_live(mut state, .None)
+            if had_overlay { resume_pane_page(mut state) }
         },
         .AddPlace => {
-            state.show_more = false
-            state.show_routes = false
-            state.new_session_open = false
+            state.overlay = .Editor
             state.store.begin_add()
             state.new_route_host = ""
             state.new_route_kind = rterm.route.RouteKind.Direct
         },
         .EditSelected => {
-            state.show_more = false
-            state.show_routes = false
-            state.new_session_open = false
+            state.overlay = .None
             match state.store.selected_place() {
                 .Some(place) => {
+                    state.overlay = .Editor
                     state.store.begin_edit(place)
                     state.new_route_host = ""
                     state.new_route_kind = rterm.route.RouteKind.Direct
@@ -796,7 +860,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             }
         },
         .DeleteSelected => {
-            state.show_more = false
+            state.overlay = .None
             match state.store.selected_id {
                 .Some(id) => {
                     close_live_id(mut state, id)
@@ -805,6 +869,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                 },
                 .None => (),
             }
+            resume_pane_page(mut state)
         },
         .MoveSelected(delta) => {
             match state.store.selected_id {
@@ -840,10 +905,9 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         .Sleep => {
             drop_all_live(mut state)
             state.store.drop_all_connections()
-            state.show_routes = false
+            state.overlay = .None
         },
         .RevealCatalog => {
-            state.show_more = false
             state.store.reveal_catalog()
             match state.store.catalog_error {
                 .Some(text) => state.notice = .Some(text.clone()),
@@ -851,32 +915,109 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             }
         },
         .ReloadCatalog => {
-            state.show_more = false
             state.store.reload_from_disk()
             state.notice = state.store.catalog_error.clone()
         },
         .ToggleRoutes => {
-            state.show_more = false
-            state.show_routes = !state.show_routes
-            if !state.show_routes { state.want_focus_pane = true }
-        },
-        .ToggleMore => {
-            state.show_routes = false
-            state.show_more = !state.show_more
-            if !state.show_more { state.want_focus_pane = true }
+            match state.overlay {
+                .Routes => {
+                    state.overlay = .None
+                    resume_pane_page(mut state)
+                },
+                _ => state.overlay = .Routes,
+            }
         },
         .UseRoute(index) => {
             if state.store.selected_place() is .Some(selected) {
                 if index < selected.routes.len() {
                     let route = selected.routes[index].clone()
+                    state.overlay = .None
                     state.store.select(selected.id)
                     ensure_selected_live(mut state, .Some(route))
+                    resume_pane_page(mut state)
                 }
             }
         },
         .CloseNotice => {
             state.notice = .None
             state.store.catalog_error = .None
+        },
+        .OpenSettings => {
+            state.overlay = .Settings
+            state.settings_tab = 0u8
+        },
+        .CloseSettings => {
+            if !overlay_is_none(state) {
+                state.overlay = .None
+                resume_pane_page(mut state)
+            }
+        },
+        .SettingsTab(tab) => {
+            state.settings_tab = tab
+        },
+        .SettingsEditPlace(index) => {
+            begin_edit_place(mut state, index)
+        },
+        .SettingsDeletePlace(index) => {
+            if index < state.store.places.len() {
+                let id = state.store.places[index].id
+                close_live_id(mut state, id)
+                state.store.delete(id)
+                ensure_selected_live(mut state, .None)
+            }
+        },
+        .SettingsMovePlace { index, delta } => {
+            if index < state.store.places.len() {
+                let id = state.store.places[index].id
+                let count = state.store.places.len()
+                if delta < 0i64 && index > 0u64 {
+                    let onto = state.store.places[index - 1u64].id
+                    state.store.move_place(id, onto)
+                } else if delta > 0i64 && index + 1u64 < count {
+                    let onto = state.store.places[index + 1u64].id
+                    state.store.move_place(id, onto)
+                }
+            }
+        },
+        .TabMenuOpen { index, x, y } => {
+            if index < state.store.places.len() {
+                state.overlay = .TabMenu { index, x, y }
+            }
+        },
+        .TabMenuClose => {
+            if !overlay_is_none(state) {
+                state.overlay = .None
+                resume_pane_page(mut state)
+            }
+        },
+        .TabMenuAction { index, action } => {
+            state.overlay = .None
+            if index < state.store.places.len() {
+                if action == 1u8 {
+                    state.store.select_place_at(index)
+                    state.store.reconnect_selected()
+                    ensure_selected_live(mut state, .None)
+                    resume_pane_page(mut state)
+                } else if action == 2u8 {
+                    begin_new_session_for(mut state, index)
+                } else if action == 3u8 {
+                    state.store.select_place_at(index)
+                    ensure_selected_live(mut state, .None)
+                    state.overlay = .Routes
+                } else if action == 4u8 {
+                    begin_edit_place(mut state, index)
+                } else if action == 5u8 {
+                    let id = state.store.places[index].id
+                    close_live_id(mut state, id)
+                    state.store.delete(id)
+                    ensure_selected_live(mut state, .None)
+                    resume_pane_page(mut state)
+                } else {
+                    resume_pane_page(mut state)
+                }
+            } else {
+                resume_pane_page(mut state)
+            }
         },
         .PaneKey { code, shift, alt, ctrl, super_key, repeat } => {
             let now_ns = std.sys.Clock.now()
@@ -1065,19 +1206,17 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
         },
         .EditorSave => {
             state.store.save_editor()
-            state.show_routes = false
-            state.show_more = false
+            state.overlay = .None
             ensure_selected_live(mut state, .None)
-            state.want_focus_pane = true
+            resume_pane_page(mut state)
         },
         .EditorCancel => {
             state.store.editor = .None
-            state.want_focus_pane = true
+            state.overlay = .None
+            resume_pane_page(mut state)
         },
         .NewSessionOpen => {
-            state.show_more = false
-            state.show_routes = false
-            state.new_session_open = true
+            state.overlay = .NewSession
             state.new_session_backend = rterm.Backend.Tmux
             state.new_session_name = ""
         },
@@ -1088,6 +1227,7 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
             state.new_session_name = std.text.trim(text).clone()
         },
         .NewSessionSave => {
+            state.overlay = .None
             match state.store.selected_id {
                 .Some(source) => {
                     let id = state.store.add_session(
@@ -1095,18 +1235,17 @@ pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
                         state.new_session_backend,
                         state.new_session_name.clone(),
                     )
-                    state.new_session_open = false
                     state.new_session_name = ""
                     let _ = id
                     ensure_selected_live(mut state, .None)
                 },
-                .None => state.new_session_open = false,
+                .None => (),
             }
-            state.want_focus_pane = true
+            resume_pane_page(mut state)
         },
         .NewSessionCancel => {
-            state.new_session_open = false
-            state.want_focus_pane = true
+            state.overlay = .None
+            resume_pane_page(mut state)
         },
     }
 }
@@ -1201,7 +1340,7 @@ fn pane_input_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
                 match key {
                     .Char { ch } => {
                         let is_digit = ch >= 48u32 && ch <= 57u32
-                        if is_digit && !shift && (e.mods.cmd || e.mods.ctrl) {
+                        if (is_digit || ch == 44u32) && !shift && (e.mods.cmd || e.mods.ctrl) {
                             return .Pass
                         }
                         if e.mods.cmd && !e.mods.ctrl {
@@ -1322,6 +1461,15 @@ fn draw_field(
     })
 }
 
+fn draw_app_icon(state: RtermUi, mut v: ui.View<Msg>, key: str, size: f32) {
+    if state.icon_image.is_none() {
+        v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size })
+        return
+    }
+    v.image(key, ui.Size { w: size, h: size }, state.icon_image)
+    v.describe_image("rterm")
+}
+
 fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
     let place = state.store.places[index]
     let selected = state.store.selected_id == .Some(place.id)
@@ -1370,33 +1518,56 @@ fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
         v.text("label", title, label_st)
     })
     v.on_click(Msg.Select(index))
+    v.on_input(|move e| match e.kind {
+        .Down { button, .. } => {
+            if button is .Right {
+                .Send(Msg.TabMenuOpen { index, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            } else {
+                .Pass
+            }
+        },
+        _ => .Pass,
+    })
     v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
 }
 
 fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
     let header_bg = v.style(ui.Style { bg: .Some(c_bg()) })
-    let ghost = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
     let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
     v.col("header_wrap", ui.Box { w: .Fill, h: .Hug, style: header_bg }, |mut v| {
         v.row("header", ui.Box {
             w: .Fill
             h: .Fixed { pt: HEADER_H }
-            gap: 4.0
+            gap: 5.0
             align: .Center
             pad: ui.Insets.xy(6.0, 2.0)
         }, |mut v| {
+            let brand_id = v.scope_id().child("brand")
+            let brand_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06))
+                pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.10))
+                radius: 6.0
+                focus_for: brand_id
+            })
+            v.row("brand", ui.Box {
+                style: brand_st
+                w: .Fixed { pt: 24.0 }
+                h: .Fixed { pt: 22.0 }
+                align: .Center
+                justify: .Center
+            }, |mut v| {
+                draw_app_icon(state, mut v, "brand_icon", 18.0)
+            })
+            v.on_click(Msg.OpenSettings)
+            v.describe_click_label("rterm settings")
             v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
                 let count = state.store.places.len()
                 for index in 0u64..count {
                     draw_tab(state, mut v, index)
                 }
-                ui.kit.button(mut v, "add_tab", "+", secondary, .Dark, Msg.AddPlace)
             })
-            ui.kit.button(mut v, "new_session", "New", ghost, .Dark, Msg.NewSessionOpen)
-            ui.kit.button(mut v, "reconnect", "Reconnect", secondary, .Dark, Msg.Reconnect)
-            ui.kit.button(mut v, "sleep", "Sleep", ghost, .Dark, Msg.Sleep)
-            ui.kit.button(mut v, "routes", "Routes", ghost, .Dark, Msg.ToggleRoutes)
-            ui.kit.button(mut v, "more", "More", ghost, .Dark, Msg.ToggleMore)
+            ui.kit.button(mut v, "add_tab", "+", secondary, .Dark, Msg.AddPlace)
         })
         let line_st = v.style(ui.Style { bg: .Some(c_border()) })
         v.rect("header_line", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_LINE_H }, style: line_st })
@@ -1613,6 +1784,8 @@ fn draw_main(mut state: RtermUi, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.NewSessionOpen)
     v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true, shift: true }, Msg.AddPlace)
     v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.Reconnect)
+    v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings)
+    v.key(.Char { ch: 44u32 }, ui.Mods { ctrl: true }, Msg.OpenSettings)
     v.col("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         draw_header(state, mut v)
         draw_banner(state, mut v)
@@ -1661,6 +1834,37 @@ fn primary_button(
     v.button_box(key, label, .Hug, .Fixed { pt: 30.0 }, st, move msg)
 }
 
+fn overlay_scrim_style(mut v: ui.View<Msg>, alpha: f32, frost: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(5u8, 8u8, 15u8, alpha))
+        frost
+    })
+}
+
+fn overlay_panel_style(mut v: ui.View<Msg>, radius: f32, pad: ui.Insets) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true
+        bg: .Some(ui.Color.srgb(15u8, 20u8, 31u8, 0.96))
+        frost: 0.90
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.12))
+        radius
+        pad
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.45
+    })
+}
+
+fn overlay_backdrop(mut v: ui.View<Msg>, key: str, move on_click: Option<Msg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.rect(key, ui.Box { style: backdrop_st, w: .Fill, h: .Fill })
+    if move on_click is .Some(msg) { v.on_click(move msg) }
+    v.decorative()
+}
+
 fn modal_sheet(
     mut v: ui.View<Msg>,
     key: str,
@@ -1670,42 +1874,32 @@ fn modal_sheet(
     move close: Msg,
     body: |mut ui.View<Msg>| -> (),
 ) {
-    // Modal sheets replace the pane instead of overlaying non-opaque layers:
-    // the pure-FFI hosts batch quads before text runs, so a dialog over a live
-    // terminal would draw terminal glyphs on top of the sheet background.
-    let page_st = v.style(ui.Style { bg: .Some(c_bg()) })
-    v.col(key, ui.Box { style: page_st, w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
-        let panel_st = v.style(ui.Style {
-            bg: .Some(c_panel())
-            border_w: 1.0
-            border: .Some(c_border())
-            radius: 12.0
-            pad: ui.Insets.all(16.0)
-            shadow_blur: 20.0
-            shadow_dy: 6.0
-            shadow_alpha: 0.35
-        })
-        v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, h: .Hug, gap: 10.0 }, |mut v| {
-            v.key(.Escape, ui.Mods {}, move close)
-            if !title.is_empty() || !subtitle.is_empty() {
-                let title_st = v.style(ui.Style {
-                    font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
-                    color: .Some(c_text())
-                })
-                let sub_st = v.style(ui.Style {
-                    font: ui.Font.sized(12.0, ui.FACE_REGULAR)
-                    color: .Some(c_muted())
-                })
-                v.col("sheet_head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
-                    if !title.is_empty() {
-                        v.text("sheet_title", title, title_st)
-                    }
-                    if !subtitle.is_empty() {
-                        v.text("sheet_subtitle", subtitle, sub_st)
-                    }
-                })
-            }
-            body(mut v)
+    let scrim_st = overlay_scrim_style(mut v, 0.34f32, 0.90f32)
+    v.stack(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        v.col("sheet_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            let panel_st = overlay_panel_style(mut v, 12.0f32, ui.Insets.all(16.0))
+            v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: width }, h: .Hug, gap: 10.0 }, |mut v| {
+                v.key(.Escape, ui.Mods {}, move close)
+                if !title.is_empty() || !subtitle.is_empty() {
+                    let title_st = v.style(ui.Style {
+                        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+                        color: .Some(c_text())
+                    })
+                    let sub_st = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                        color: .Some(c_muted())
+                    })
+                    v.col("sheet_head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                        if !title.is_empty() {
+                            v.text("sheet_title", title, title_st)
+                        }
+                        if !subtitle.is_empty() {
+                            v.text("sheet_subtitle", subtitle, sub_st)
+                        }
+                    })
+                }
+                body(mut v)
+            })
         })
     })
 }
@@ -1941,45 +2135,251 @@ fn draw_routes(state: RtermUi, mut v: ui.View<Msg>) {
     })
 }
 
-fn draw_more(state: RtermUi, mut v: ui.View<Msg>) {
-    let subtitle = match state.store.selected_place() {
-        .Some(place) => title_of(place)
-        .None => "No place selected"
+fn session_meta(place: rterm.place.Place) -> str {
+    let backend = match place.backend {
+        rterm.Backend.Herdr => "Herdr"
+        rterm.Backend.Tmux => "tmux"
+        rterm.Backend.Screen => "screen"
     }
-    let has_place = state.store.selected_id is .Some(_)
-    let fill_secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0, fill: true }
-    let fill_ghost = ui.kit.ButtonStyle { kind: .Ghost, size: .Md, radius: 8.0, fill: true }
-    let fill_danger = ui.kit.ButtonStyle { kind: .Danger, size: .Md, radius: 8.0, fill: true, disabled: !has_place }
-    modal_sheet(mut v, "more_modal", 340.0, "rterm", subtitle, Msg.ToggleMore, |mut v| {
-        ui.kit.button(mut v, "more_new_session", "New session", fill_secondary, .Dark, Msg.NewSessionOpen)
-        ui.kit.button(mut v, "more_edit", "Edit place", ui.kit.ButtonStyle {
-            kind: .Secondary
-            size: .Md
+    let endpoint = place.endpoint_host()
+    let where = if endpoint.is_empty() { "local" } else { endpoint.clone() }
+    let session = place.session ?? ""
+    if session.is_empty() {
+        "${backend} · ${where}".clone()
+    } else {
+        "${backend}(${session}) · ${where}".clone()
+    }
+}
+
+fn draw_settings_sessions(state: RtermUi, mut v: ui.View<Msg>) {
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let meta_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(c_subtle())
+    })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(c_text())
+    })
+    let num_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+        color: .Some(c_subtle())
+    })
+    let secondary_sm = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+    let danger_sm = ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 6.0 }
+    v.row("settings_sessions_bar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+        v.col("settings_sessions_copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("settings_sessions_title", "Sessions", label_st)
+            v.text("settings_sessions_hint", "Click a row to open its tab. Add, edit, reorder or delete sessions here.", hint_st)
+        })
+        ui.kit.button(mut v, "settings_add", "+ Add session", ui.kit.ButtonStyle {
+            kind: .Primary
+            size: .Sm
+            radius: 7.0
+        }, .Dark, Msg.AddPlace)
+    })
+    let count = state.store.places.len()
+    if count == 0u64 {
+        v.text("settings_sessions_empty", "No sessions yet. Use + Add session to create one.", hint_st)
+        return
+    }
+    for index in 0u64..count {
+        let place = state.store.places[index]
+        let selected = state.store.selected_id == .Some(place.id)
+        let row_st = v.style(ui.Style {
+            bg: .Some(if selected { ui.Color.from_rgb(0x1B2B47u32, 1.0) } else { c_input() })
+            border_w: 1.0
+            border: .Some(if selected { c_accent() } else { c_border() })
             radius: 8.0
-            fill: true
-            disabled: !has_place
-        }, .Dark, Msg.EditSelected)
-        ui.kit.button(mut v, "more_add", "Add place", fill_secondary, .Dark, Msg.AddPlace)
-        ui.kit.button(mut v, "more_reveal", "Reveal catalog", fill_secondary, .Dark, Msg.RevealCatalog)
-        ui.kit.button(mut v, "more_reload", "Reload catalog", fill_secondary, .Dark, Msg.ReloadCatalog)
-        ui.kit.button(mut v, "more_delete", "Delete place", fill_danger, .Dark, Msg.DeleteSelected)
-        ui.kit.button(mut v, "more_close", "Close", fill_ghost, .Dark, Msg.ToggleMore)
+            pad: ui.Insets.xy(8.0, 6.0)
+        })
+        v.row("settings_row_$index", ui.Box {
+            style: row_st
+            w: .Fill
+            h: .Hug
+            gap: 8.0
+            align: .Center
+        }, |mut v| {
+            v.text_box("settings_num_$index", "${index + 1u64}", .Fixed { pt: 22.0 }, .Hug, num_st)
+            v.col("settings_info_$index", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                v.text_box("settings_label_$index", title_of(place), .Fill, .Hug, label_st)
+                v.text_box("settings_meta_$index", session_meta(place), .Fill, .Hug, meta_st)
+            })
+            ui.kit.button(mut v, "settings_up_$index", "↑", ui.kit.ButtonStyle {
+                kind: .Ghost
+                size: .Sm
+                radius: 6.0
+                disabled: index == 0u64
+            }, .Dark, Msg.SettingsMovePlace { index, delta: -1i64 })
+            ui.kit.button(mut v, "settings_down_$index", "↓", ui.kit.ButtonStyle {
+                kind: .Ghost
+                size: .Sm
+                radius: 6.0
+                disabled: index + 1u64 >= count
+            }, .Dark, Msg.SettingsMovePlace { index, delta: 1i64 })
+            ui.kit.button(mut v, "settings_edit_$index", "Edit", secondary_sm, .Dark, Msg.SettingsEditPlace(index))
+            ui.kit.button(mut v, "settings_delete_$index", "Delete", danger_sm, .Dark, Msg.SettingsDeletePlace(index))
+        })
+        v.on_click(Msg.Select(index))
+        v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    }
+}
+
+fn draw_settings_about(state: RtermUi, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_text())
+    })
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let mono_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+        color: .Some(c_muted())
+    })
+    let section_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_muted())
+    })
+    let secondary_md = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0 }
+    let danger_md = ui.kit.ButtonStyle { kind: .Danger, size: .Md, radius: 8.0 }
+    v.row("about_head", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }, |mut v| {
+        draw_app_icon(state, mut v, "about_icon", 56.0)
+        v.col("about_copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+            v.text("about_title", "rterm", title_st)
+            v.text("about_body", "Desktop supervisor for detachable herdr, tmux, and screen sessions.", hint_st)
+            v.text_box("about_catalog", "Catalog: ${state.store.places_directory()}", .Fill, .Hug, mono_st)
+        })
+    })
+    let line_st = v.style(ui.Style { bg: .Some(c_border()) })
+    v.rect("about_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
+    v.col("about_actions_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        v.text("about_actions_label", "CATALOG", section_st)
+        v.row("about_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            ui.kit.button(mut v, "about_reveal", "Reveal catalog", secondary_md, .Dark, Msg.RevealCatalog)
+            ui.kit.button(mut v, "about_reload", "Reload catalog", secondary_md, .Dark, Msg.ReloadCatalog)
+            v.space()
+            ui.kit.button(mut v, "about_sleep", "Sleep all sessions", danger_md, .Dark, Msg.Sleep)
+        })
+    })
+    v.col("about_keys_block", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+        v.text("about_keys_label", "SHORTCUTS", section_st)
+        v.text("about_keys_1", "⌘/Ctrl+1…0 switches tabs  ·  ⌘/Ctrl+N new session  ·  ⌘/Ctrl+R reconnect", hint_st)
+        v.text("about_keys_2", "Right-click a tab for its actions  ·  Click the rterm icon or ⌘/Ctrl+, for settings", hint_st)
+        v.text("about_keys_3", "Catalog files are plain .rterm-place files on disk.", hint_st)
+    })
+}
+
+fn draw_settings(state: RtermUi, mut v: ui.View<Msg>) {
+    let scrim_st = overlay_scrim_style(mut v, 0.36f32, 0.90f32)
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_text())
+    })
+    let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
+    v.stack("settings_layer", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        overlay_backdrop(mut v, "settings_backdrop", .Some(Msg.CloseSettings))
+        v.key(.Escape, ui.Mods {}, Msg.CloseSettings)
+        v.col("settings_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            let panel_st = overlay_panel_style(mut v, 14.0f32, ui.Insets.all(18.0))
+            v.col("settings_panel", ui.Box {
+                style: panel_st
+                w: .Fixed { pt: 680.0 }
+                h: .Hug
+                gap: 12.0
+            }, |mut v| {
+                v.row("settings_head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    draw_app_icon(state, mut v, "settings_icon", 22.0)
+                    v.text("settings_title", "Settings", title_st)
+                    v.spacer("settings_gap", .Fixed { pt: 6.0 }, .Fill)
+                    ui.kit.segments(mut v, "settings_tabs", ["Sessions", "About"], state.settings_tab.to_u64(), 216.0, .Dark, { i => Msg.SettingsTab(i.to_u8()) })
+                    v.space()
+                    ui.kit.button(mut v, "settings_done", "Done", ghost_sm, .Dark, Msg.CloseSettings)
+                })
+                let line_st = v.style(ui.Style { bg: .Some(c_border()) })
+                v.rect("settings_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
+                if state.settings_tab == 0u8 {
+                    draw_settings_sessions(state, mut v)
+                } else {
+                    draw_settings_about(state, mut v)
+                }
+            })
+        })
+    })
+}
+
+fn draw_tab_menu(state: RtermUi, mut v: ui.View<Msg>) {
+    let (index, menu_x, menu_y) = match state.overlay {
+        .TabMenu { index, x, y } => {
+            if index < state.store.places.len() { (index, x, y) } else { return }
+        },
+        _ => return,
+    }
+    let place = state.store.places[index]
+    let title = title_of(place)
+    let scrim_st = overlay_scrim_style(mut v, 0.26f32, 0.90f32)
+    let vw = v.width()
+    let vh = v.height()
+    let px = std.f32.min(
+        std.f32.max(menu_x - 10.0f32, 8.0f32),
+        std.f32.max(8.0f32, vw - 248.0f32),
+    )
+    let py = std.f32.min(
+        std.f32.max(menu_y + 4.0f32, 8.0f32),
+        std.f32.max(8.0f32, vh - 260.0f32),
+    )
+    let menu_pad = ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0 }
+    v.stack("tab_menu_layer", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        overlay_backdrop(mut v, "tab_menu_backdrop", .Some(Msg.TabMenuClose))
+        v.key(.Escape, ui.Mods {}, Msg.TabMenuClose)
+        v.col("tab_menu_place", ui.Box {
+            w: .Fill
+            h: .Fill
+            pad: menu_pad
+        }, |mut v| {
+            let panel_st = overlay_panel_style(mut v, 10.0f32, ui.Insets.all(6.0))
+            v.col("tab_menu", ui.Box {
+                style: panel_st
+                w: .Fixed { pt: 232.0 }
+                h: .Hug
+                gap: 2.0
+            }, |mut v| {
+                let head_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(c_muted())
+                    pad: ui.Insets.xy(6.0, 4.0)
+                })
+                v.text_box("tab_menu_title", title, .Fill, .Fixed { pt: 24.0 }, head_st)
+                let item = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0, fill: true }
+                let danger = ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 6.0, fill: true }
+                ui.kit.button(mut v, "tm_reconnect", "Reconnect", item, .Dark, Msg.TabMenuAction { index, action: 1u8 })
+                ui.kit.button(mut v, "tm_new_session", "New session", item, .Dark, Msg.TabMenuAction { index, action: 2u8 })
+                ui.kit.button(mut v, "tm_routes", "Routes", item, .Dark, Msg.TabMenuAction { index, action: 3u8 })
+                ui.kit.button(mut v, "tm_edit", "Edit session", item, .Dark, Msg.TabMenuAction { index, action: 4u8 })
+                ui.kit.button(mut v, "tm_delete", "Delete session", danger, .Dark, Msg.TabMenuAction { index, action: 5u8 })
+                ui.kit.button(mut v, "tm_close", "Close", item, .Dark, Msg.TabMenuClose)
+            })
+        })
     })
 }
 
 pub fn draw_ui(mut state: RtermUi, mut v: ui.View<Msg>) {
     let root_st = v.style(ui.Style { bg: .Some(c_bg()) })
-    v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
-        if state.store.editor is .Some(_) {
-            draw_editor(state, mut v)
-        } else if state.new_session_open {
-            draw_new_session(state, mut v)
-        } else if state.show_routes {
-            draw_routes(state, mut v)
-        } else if state.show_more {
-            draw_more(state, mut v)
-        } else {
-            draw_main(mut state, mut v)
+    v.stack("root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
+        draw_main(mut state, mut v)
+        match state.overlay {
+            .Editor => {
+                if state.store.editor is .Some(_) { draw_editor(state, mut v) }
+            },
+            .NewSession => draw_new_session(state, mut v),
+            .Routes => draw_routes(state, mut v),
+            .Settings => draw_settings(state, mut v),
+            .TabMenu { .. } => draw_tab_menu(state, mut v),
+            .None => (),
         }
     })
 }
@@ -2143,6 +2543,24 @@ pub fn run_ui(handle: u64) -> u8 needs {
                     state_box.last_view_h = -1.0f32
                 }
                 std.hot.box_put<RtermUi>(handle, move state_box)
+            }
+            // Decode the embedded app icon and upload it to the host.
+            let icon_png = icon_png_bytes()
+            let icon_result: Result<image.Image, image.Error> = if icon_png.len() > 0u64 {
+                try { image.decode(icon_png.view_of(), image.Caps.default())? }
+            } else {
+                .Err(image.Error.Unsupported)
+            }
+            match icon_result {
+                .Ok(decoded) => {
+                    let raw_id = ui.WindowHost.image(host, 0u64, decoded.pixels.view_of(), decoded.w.to_u64(), decoded.h.to_u64())
+                    if raw_id != 0u64 {
+                        let state_box = std.hot.box_take<RtermUi>(handle)
+                        state_box.icon_image = ui.ImageId { raw: raw_id.to_u32() }
+                        std.hot.box_put<RtermUi>(handle, move state_box)
+                    }
+                },
+                .Err(_) => (),
             }
             // Put keyboard focus into the terminal as soon as the window is laid out.
             let _ = r.send(mut state, ui.app.MAIN, Msg.FocusPane, on_runner)
