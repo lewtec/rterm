@@ -260,7 +260,7 @@ Do not use `~/.config`. Do not use `UserDefaults` as the store.
 | Pane | `ui.terminal` (`PaneState`, `LocalSession`) on a PTY with `vt` |
 | SSH | `/usr/bin/ssh` as a child of that PTY. If that path is missing, `ssh` on `PATH` |
 | Bundle id | `br.tec.lew.rterm` |
-| Toolchain | Blood 0.0.26 via mise, zig 0.16.0, and `lucasew/bloody-apps` (pure-Blood WindowHost backends + zig-cc self-driver). No Rust toolchain, Apple SDK, or Android SDK |
+| Toolchain | Blood 0.0.28 via mise, zig 0.16.0, and `lucasew/bloody-apps` (pure-Blood WindowHost backends + zig-cc self-driver). No Rust toolchain, Apple SDK, or Android SDK |
 | Release | GoReleaser `builder: zig` through `scripts/goreleaser-blood.sh`; the release hook builds Android arm64 APK, iOS arm64 IPA, and the universal DMG with bloody-apps |
 
 Do not use librio or rio-vt.

@@ -15,10 +15,10 @@ Package {
         Dep { name: "image", source: .Blood }
     ]
     grants: [
-        Grant { via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["ui.terminal", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { source: .Blood, via: ["ui.terminal", "http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["ui.terminal", "http", "tls"], caps: [.Fs] }
+        Grant { source: .Blood, via: ["ui.terminal", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
     ffi: Ffi {
         symbols: ["*", "@indirect"]

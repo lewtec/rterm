@@ -74,7 +74,7 @@ One window only. Splits belong to herdr or tmux on the destination.
 
 ## Build
 
-The app is written in [Blood](https://github.com/anomalyco/blood) 0.0.26 and uses zig 0.16.0 plus `lucasew/bloody-apps` for the pure-Blood WindowHost backends and the zig-cc self-driver. No Rust toolchain, Apple SDK, or Android SDK is required.
+The app is written in [Blood](https://github.com/anomalyco/blood) 0.0.28 and uses zig 0.16.0 plus `lucasew/bloody-apps` for the pure-Blood WindowHost backends and the zig-cc self-driver. No Rust toolchain, Apple SDK, or Android SDK is required.
 
 You need [mise](https://mise.jdx.dev/).
 

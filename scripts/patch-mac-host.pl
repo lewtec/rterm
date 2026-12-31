@@ -1,7 +1,7 @@
 #!/usr/bin/env perl
 # Patch the pinned bloody-apps macOS pure-Blood host before building the CLI.
 #
-# Blood 0.0.26 has no SDK headers and bloody-apps' embedded mac_ffi.blood host
+# Blood 0.0.28 has no SDK headers and bloody-apps' embedded mac_ffi.blood host
 # lacked two things rterm relies on:
 #   * live window resize handling (query the content view bounds and emit EV_RESIZE)
 #   * autorelease pools around Objective-C entry points, otherwise every poll and

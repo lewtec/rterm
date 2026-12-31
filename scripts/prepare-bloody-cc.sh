@@ -179,14 +179,14 @@ if [[ ! -f "$src/package.blood" ]]; then
   mv "$tmp" "$src"
 fi
 
-# Blood 0.0.26 encodes TextRun.size_milli in 1/64 pt, while this bloody-apps
+# Blood 0.0.28 encodes TextRun.size_milli in 1/64 pt, while this bloody-apps
 # snapshot decodes it as 1/16 pt (4x oversized glyphs). Patch the embedded
 # pure-Blood hosts in the cached source before building the CLI.
 patch_host() {
   local file="$1" pattern="$2" replacement="$3"
   perl -0pi -e "s{\Q$pattern\E}{$replacement}g" "$file"
   if ! grep -Fq "$replacement" "$file"; then
-    echo "prepare-bloody-cc: failed to patch $file for Blood 0.0.26 text ABI" >&2
+    echo "prepare-bloody-cc: failed to patch $file for Blood 0.0.28 text ABI" >&2
     exit 1
   fi
 }
