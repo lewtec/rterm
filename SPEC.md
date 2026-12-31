@@ -261,7 +261,7 @@ Do not use `~/.config`. Do not use `UserDefaults` as the store.
 | SSH | `/usr/bin/ssh` as a child of that PTY. If that path is missing, `ssh` on `PATH` |
 | Bundle id | `br.tec.lew.rterm` |
 | Toolchain | Blood 0.0.28 via mise, zig 0.16.0, and `lucasew/bloody-apps` (pure-Blood WindowHost backends + zig-cc self-driver). No Rust toolchain, Apple SDK, or Android SDK |
-| Release | GoReleaser `builder: zig` through `scripts/goreleaser-blood.sh`; the release hook builds Android arm64 APK, iOS arm64 IPA, and the universal DMG with bloody-apps |
+| Release | GoReleaser `builder: zig` through `scripts/goreleaser-blood.sh`; the release hook builds Android arm64 APK, iOS arm64 IPA, and the universal DMG with bloody-apps. The packager ad-hoc signs the `.app` bundle in pure Go with sealed `Info.plist`/`CodeResources` (no Developer ID or notarization) |
 
 Do not use librio or rio-vt.
 

@@ -110,13 +110,13 @@ The latest tag is `0.4.0`; pick `patch`, `minor`, or `major` according to the ch
 
 Locally: `mise release minor`. A DMG without a GitHub release: `VERSION=0.1.0-dev mise package`.
 
-`mise package` builds a universal (arm64 + x86_64) `rterm.app` and a styled installer DMG. It works on Linux and macOS: the Darwin slices are built by Blood through bloody-apps' pure-Blood AppKit WindowHost and zig, and the HFS+ volume, UDIF container, and Finder `.DS_Store` are written by `packaging/dmg` in Go, so no Xcode, `hdiutil`, or `iconutil` is needed. The mounted DMG opens a Finder window with `rterm.app` on the left and an Applications drop link on the right. `VERSION=<tag> bash scripts/package-dmg.sh --from-dist` packs slices that GoReleaser already built in `dist/`.
+`mise package` builds a universal (arm64 + x86_64) `rterm.app` and a styled installer DMG. It works on Linux and macOS: the Darwin slices are built by Blood through bloody-apps' pure-Blood AppKit WindowHost and zig, the HFS+ volume, UDIF container, and Finder `.DS_Store` are written by `packaging/dmg` in Go, and the assembled app bundle is ad-hoc signed with a sealed `Info.plist` and `CodeResources` using pure Go, so no Xcode, `hdiutil`, `iconutil`, or `codesign` is needed. The mounted DMG opens a Finder window with `rterm.app` on the left and an Applications drop link on the right. `VERSION=<tag> bash scripts/package-dmg.sh --from-dist` packs slices that GoReleaser already built in `dist/`.
 
 GoReleaser builds Linux amd64/arm64, macOS amd64/arm64, and Windows amd64/arm64 binaries. The `before` hook also builds `artifacts/rterm-<version>-android-arm64.apk` and `artifacts/rterm-<version>-ios-arm64.ipa` with bloody-apps, without an Android or Apple SDK. Android armv7 is not supported because Blood has no `android-armv7` target. The tag is published from the release workflow.
 
 The app icon is one file, `packaging/icon.png`. bloody-apps derives the app icons from it, and `packaging/dmg` derives the ICNS from the same file. No generated image is committed.
 
-The DMG is unsigned. First open: right-click rterm → Open.
+The DMG is ad-hoc signed but not notarized. First open: right-click rterm → Open.
 
 macOS 15 and later ask before an app reaches a LAN host or a `.local` name. Allow rterm in System Settings → Privacy & Security → Local Network. The first attach can fail while the prompt is open; attach again after allowing it. Tailscale routes use the VPN interface and do not need that permission.
 
