@@ -158,6 +158,7 @@ pub struct RtermUi {
     pub last_view_h: f32,
     pub last_fs_poll_ns: u64,
     pub last_log_poll_ns: u64,
+    pub last_output_ns: u64,
     pub want_focus_pane: bool,
     pub pane_focused: bool,
     pub focus_attempts: u8,
@@ -203,6 +204,7 @@ pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
         last_view_h: 0.0f32,
         last_fs_poll_ns: 0u64,
         last_log_poll_ns: 0u64,
+        last_output_ns: 0u64,
         want_focus_pane: true,
         pane_focused: false,
         focus_attempts: 0u8,
@@ -1188,6 +1190,7 @@ fn poll_entry(
     match read_result {
         .Ok(ui.terminal.PollRead.Ready(n)) => {
             if n > 0u64 {
+                state.last_output_ns = now_ns
                 let actions: Vec<ui.terminal.PaneAction> = Vec.new()
                 let data = state.rx.view_of()
                 entry.pane.feed_local(data, now_ns, limits, mut actions)
@@ -3434,6 +3437,13 @@ pub fn run_ui(handle: u64) -> u8 needs {
         if poll_background(handle) {
             r.invalidate(ui.app.MAIN)
         }
+        let now_ns = std.sys.Clock.now()
+        let probe = std.hot.box_take<RtermUi>(handle)
+        let streaming = probe.last_output_ns != 0u64
+            && now_ns >= probe.last_output_ns
+            && now_ns - probe.last_output_ns <= 300_000_000u64
+        std.hot.box_put<RtermUi>(handle, move probe)
+        r.set_idle_wait_ms(if streaming { 4u64 } else { 16u64 })
         if !r.next(mut state, shell_runner, draw_runner, on_runner) {
             break
         }
