@@ -40,7 +40,9 @@ my $marker_v20 = "// rterm mac-host patch v20";
 my $marker_v21 = "// rterm mac-host patch v21";
 my $marker_v22 = "// rterm mac-host patch v22";
 my $marker_v23 = "// rterm mac-host patch v23";
-if (index($src, $marker_v23) >= 0) {
+my $marker_v24 = "// rterm mac-host patch v24";
+my $marker_v25 = "// rterm mac-host patch v25";
+if (index($src, $marker_v25) >= 0) {
     exit 0;
 }
 
@@ -53,7 +55,7 @@ sub replace_once {
     substr($src, $first, length($old)) = $new;
 }
 
-if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v1) < 0 && index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'marker_v1_placeholder_removed');
 namespace bloody_mac_ffi
@@ -367,7 +369,7 @@ NEW
 
 # v2: resolve Command/Ctrl chords from charactersIgnoringModifiers so shortcuts
 # like Cmd+1 or Ctrl+2 survive modifier-translated characters.
-if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v2) < 0 && index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v2 marker');
 // rterm mac-host patch v1: autorelease pools, live resize (KVC bounds) and EV_RESIZE.
@@ -406,7 +408,7 @@ NEW
 
 # v3: do not hand already-translated key events to AppKit, which beeps for
 # unhandled Return/Enter keyDowns in the key window.
-if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v3) < 0 && index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLD', <<'NEW', 'v3 marker');
 // rterm mac-host patch v2: autorelease pools, live resize, chord text and EV_RESIZE.
@@ -428,7 +430,7 @@ NEW
 
 }
 
-if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v4) < 0 && index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 # v4: emit EV_QUIT when the user closes the last window so the process exits.
 replace_once(<<'OLD', <<'NEW', 'v4 marker');
@@ -469,7 +471,7 @@ NEW
 
 }
 
-if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v5) < 0 && index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 # v5: render uploaded RGBA images (real app icon) through CoreGraphics.
 replace_once(<<'OLDV5', <<'NEWV5', 'v5 marker');
@@ -678,7 +680,7 @@ NEWV5
 
 }
 
-if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v6) < 0 && index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 # v6: two-layer rendering (base then overlay), draw bands, and frosted backdrop blur.
 replace_once(<<'OLDV6', <<'NEWV6', 'v6 marker');
@@ -973,7 +975,7 @@ NEWV6
 
 }
 
-if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v7) < 0 && index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 # v7: keep multiple uploaded images (app icon + UI icon pack) simultaneously.
 replace_once(<<'OLDV7', <<'NEWV7', 'v7 marker');
@@ -1191,7 +1193,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v8) < 0 && index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 # v8: honor WindowHost.font on the monospace slot via CTFontCreateWithName.
 replace_once(<<'OLDV8', <<'NEWV8', 'v8 marker');
@@ -1436,7 +1438,7 @@ NEWV7
 
 }
 
-if (index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v9) < 0 && index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 # v9: real NSPasteboard clipboard read/write through AppKit selectors.
 replace_once(<<'OLDV9', <<'NEWV9', 'v9 marker');
@@ -1523,7 +1525,7 @@ NEWV9
 
 # v10: frameless full-size content window with hidden native traffic lights and
 # custom header controls (minimize/zoom/move) driven by rterm's WindowChrome service.
-if (index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v10) < 0 && index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV10', <<'NEWV10', 'v10 marker');
 // rterm mac-host patch v9: resize, chords, icon pack images, layers, blur, custom mono font and clipboard.
@@ -1642,7 +1644,7 @@ NEWV10
 
 # v11: explicit zoom toggle using the window frame and NSScreen.visibleFrame
 # (NSWindow zoom: is a no-op for the full-size-content frameless window).
-if (index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v11) < 0 && index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV11', <<'NEWV11', 'v11 marker');
 // rterm mac-host patch v10: resize, chords, icon pack images, layers, blur, custom mono font, clipboard and frameless chrome.
@@ -1780,7 +1782,7 @@ NEWV11
 }
 
 # v12: screen-global pointer window dragging (avoids local-coordinate feedback shake).
-if (index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v12) < 0 && index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV12', <<'NEWV12', 'v12 marker');
 // rterm mac-host patch v11: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome and explicit zoom.
@@ -1880,7 +1882,7 @@ NEWV12
 
 # v13: stretch the presented frame with the NSImageView bounds during live resize
 # so transitional frames never show a white margin/border around the content.
-if (index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v13) < 0 && index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV13', <<'NEWV13', 'v13 marker');
 // rterm mac-host patch v12: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom and stable window dragging.
@@ -1963,7 +1965,7 @@ NEWV13
 # v14: custom non-blocking edge resize on macOS so the app keeps rendering during
 # drags; top bar reflows normally while only the terminal preview stretches, and
 # the stale NSImageView image is never stretched over the whole window.
-if (index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v14) < 0 && index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV14', <<'NEWV14', 'v14 marker');
 // rterm mac-host patch v13: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging and fill-scaling image view.
@@ -2181,7 +2183,7 @@ NEWV14
 # v15: do not let AppKit scale the previous rendered frame (header included) to
 # the new view bounds, and disable the native resizable style so edge drags stay
 # on our non-blocking custom resize path where every size change renders the app.
-if (index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v15) < 0 && index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV15', <<'NEWV15', 'v15 marker');
 // rterm mac-host patch v14: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging, scroll and live edge resize.
@@ -2209,7 +2211,7 @@ NEWV15
 # v16: keep window moves responsive by driving the frame origin from host polls
 # while a header drag is active and suppress redundant move redraws; restore the
 # edge resize cursor; add double-click header zoom binding in the app UI.
-if (index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v16) < 0 && index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV16', <<'NEWV16', 'v16 marker');
 // rterm mac-host patch v15: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, stable dragging, scroll and custom-only edge resize without frame scaling.
@@ -2302,7 +2304,7 @@ NEWV16
 # native titlebar drag and made top-edge zoom snap back), activate the window
 # explicitly on mouse down, and snap-maximize when a custom header drag ends at
 # the top screen edge.
-if (index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v17) < 0 && index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV17', <<'NEWV17', 'v17 marker');
 // rterm mac-host patch v16: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, edge cursors and custom-only edge resize.
@@ -2402,7 +2404,7 @@ NEWV17
 
 # v18: also key/order the window on mouse down after no longer forwarding the
 # click to AppKit, so clicking an inactive window still focuses it reliably.
-if (index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v18) < 0 && index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV18', <<'NEWV18', 'v18 marker');
 // rterm mac-host patch v17: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors and custom-only edge resize.
@@ -2427,7 +2429,7 @@ NEWV18
 # v19: render in the display's native color space with BGRA little-endian
 # premultiplied-first pixels so CoreAnimation can adopt the frame bitmap directly
 # without the full-frame vImage color/format conversion on every present.
-if (index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v19) < 0 && index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV19', <<'NEWV19', 'v19 marker');
 // rterm mac-host patch v18: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation and custom-only edge resize.
@@ -2493,7 +2495,7 @@ NEWV19
 # v20: some display color spaces cannot create an 8-bit bitmap context; fall
 # back to DeviceRGB + native BGRA and finally the historical RGBA format instead
 # of leaving RenderState.ctx null (which showed a black window).
-if (index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v20) < 0 && index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV20', <<'NEWV20', 'v20 marker');
 // rterm mac-host patch v19: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames and custom-only edge resize.
@@ -2551,7 +2553,7 @@ NEWV20
 
 # v21: kCGBitmapByteOrder32Little is (2 << 12), not (3 << 12); the latter is
 # 16-bit big-endian and made CGBitmapContextCreate fail -> black window.
-if (index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v21) < 0 && index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV21', <<'NEWV21', 'v21 marker');
 // rterm mac-host patch v20: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames with context fallback and custom-only edge resize.
@@ -2590,7 +2592,7 @@ NEWV21
 
 # v22: let dead-key composed characters win over named key codes (e.g. tilde
 # dead key followed by space on ABNT2 must emit "~", not a plain space).
-if (index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0) {
+if (index($src, $marker_v22) < 0 && index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV22', <<'NEWV22', 'v22 marker');
 // rterm mac-host patch v21: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames with context fallback and custom-only edge resize.
@@ -2656,7 +2658,7 @@ NEWV22
 
 # v23: emit every scalar produced by a dead-key composition (e.g. "~/" or a
 # composed accent run) instead of only the first scalar of NSEvent.characters.
-if (index($src, $marker_v23) < 0) {
+if (index($src, $marker_v23) < 0 && index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
 
 replace_once(<<'OLDV23', <<'NEWV23', 'v23 marker');
 // rterm mac-host patch v22: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames with context fallback, dead-key composition and custom-only edge resize.
@@ -2801,6 +2803,400 @@ OLDV23
                     }
                 }
 NEWV23
+
+}
+
+
+# v24: cache CTFont objects across frames (CoreText was rebuilding its ASCII
+# advance cache on every text run because each run created/released a new font),
+# avoid the redundant full-frame clear before the opaque background fill, and
+# use FillRect for square quads without gstate save/restore when unclipped.
+if (index($src, $marker_v24) < 0 && index($src, $marker_v25) < 0) {
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 marker');
+// rterm mac-host patch v23: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames with context fallback, full dead-key composition and custom-only edge resize.
+OLDV24
+// rterm mac-host patch v24: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames with context fallback, full dead-key composition, cached fonts, fast opaque frames and custom-only edge resize.
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 FontCacheEntry');
+struct PtrCell { pub raw: std.ffi.Ptr<()> }
+OLDV24
+struct PtrCell { pub raw: std.ffi.Ptr<()> }
+
+@repr(C) @derive(Copy)
+struct FontCacheEntry { pub key: u64, pub font: u64 }
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 RenderState font cache field');
+    pub bounds_scratch: u64 = 0u64
+    pub f_msg: u64 = 0u64
+OLDV24
+    pub bounds_scratch: u64 = 0u64
+    pub font_cache: u64 = 0u64
+    pub f_msg: u64 = 0u64
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 create font cache');
+    let bounds_scratch = cmalloc(32u64)
+    if color_scratch.raw() == 0u64 || keys_scratch.raw() == 0u64 || vals_scratch.raw() == 0u64 || bounds_scratch.raw() == 0u64 {
+        return rs
+    }
+OLDV24
+    let bounds_scratch = cmalloc(32u64)
+    let font_cache = cmalloc(256u64)
+    if color_scratch.raw() == 0u64 || keys_scratch.raw() == 0u64 || vals_scratch.raw() == 0u64 || bounds_scratch.raw() == 0u64 || font_cache.raw() == 0u64 {
+        return rs
+    }
+    let fci = 0u64
+    while fci < 16u64 {
+        m_at<FontCacheEntry>(font_cache.raw() + fci * 16u64).write(FontCacheEntry { key: 0u64, font: 0u64 })
+        fci += 1u64
+    }
+    rs.font_cache = font_cache.raw()
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 destroy font cache');
+    free_raw(rs.color_scratch)
+    free_raw(rs.keys_scratch)
+OLDV24
+    if rs.cf_release != 0u64 && rs.font_cache != 0u64 {
+        let fci = 0u64
+        while fci < 16u64 {
+            let fce = m_at<FontCacheEntry>(rs.font_cache + fci * 16u64).read()
+            if fce.font != 0u64 { MacGfx.cf_release(rs.cf_release, pv(fce.font)) }
+            fci += 1u64
+        }
+    }
+    free_raw(rs.font_cache)
+    free_raw(rs.color_scratch)
+    free_raw(rs.keys_scratch)
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 get_font cache lookup and store');
+fn get_font(rs: RenderState, size_milli: u16, face: u8) -> u64 needs { MacGfx, std.Unsafe } {
+    let pt = size_milli.to_f64() / 64.0
+    let pt = if !(pt > 0.0) || pt < 6.0 { 6.0 } else { pt }
+    let mono = face == 4u8 || face == 6u8
+    if mono && rs.font_buf != 0u64 && rs.ct_font_name != 0u64 && rs.cf_str_bytes != 0u64 {
+        let n = 0u64
+        while n < 127u64 && p_at<u8>(rs.font_buf + n).read() != 0u8 {
+            n += 1u64
+        }
+        if n > 0u64 {
+            let str = opt_p(MacGfx.cf_str_bytes(rs.cf_str_bytes, Option<std.ffi.Ptr<()>>.None, p_at<u8>(rs.font_buf), std.ffi.CLong.from_i64(n.to_i64()), 0x08000100u32, 0u8))
+            if str != 0u64 {
+                let font = opt_p(MacGfx.font_create_name(rs.ct_font_name, pv(str), pt, Option<std.ffi.Ptr<()>>.None))
+                MacGfx.cf_release(rs.cf_release, pv(str))
+                if font != 0u64 { return font }
+            }
+        }
+    }
+    let kind: u32 = if face == 4u8 || face == 6u8 { 1u32 } else if face == 2u8 || face == 3u8 { 3u32 } else { 2u32 }
+    opt_p(MacGfx.font_create_ui(rs.ct_font_ui, kind, pt, Option<std.ffi.Ptr<()>>.None))
+}
+OLDV24
+fn font_cache_clear(rs: RenderState) needs { MacGfx, std.Unsafe } {
+    if rs.font_cache == 0u64 { return }
+    let i = 0u64
+    while i < 16u64 {
+        let addr = rs.font_cache + i * 16u64
+        let e = m_at<FontCacheEntry>(addr).read()
+        if e.font != 0u64 && rs.cf_release != 0u64 { MacGfx.cf_release(rs.cf_release, pv(e.font)) }
+        m_at<FontCacheEntry>(addr).write(FontCacheEntry { key: 0u64, font: 0u64 })
+        i += 1u64
+    }
+}
+
+fn get_font(rs: RenderState, size_milli: u16, face: u8) -> u64 needs { MacGfx, std.Unsafe } {
+    let key: u64 = (size_milli.to_u64() << 8u64) | face.to_u64()
+    if rs.font_cache != 0u64 && key != 0u64 {
+        let i = 0u64
+        while i < 16u64 {
+            let e = m_at<FontCacheEntry>(rs.font_cache + i * 16u64).read()
+            if e.key == key && e.font != 0u64 { return e.font }
+            i += 1u64
+        }
+    }
+    let pt = size_milli.to_f64() / 64.0
+    let pt = if !(pt > 0.0) || pt < 6.0 { 6.0 } else { pt }
+    let mono = face == 4u8 || face == 6u8
+    let font = 0u64
+    if mono && rs.font_buf != 0u64 && rs.ct_font_name != 0u64 && rs.cf_str_bytes != 0u64 {
+        let n = 0u64
+        while n < 127u64 && p_at<u8>(rs.font_buf + n).read() != 0u8 {
+            n += 1u64
+        }
+        if n > 0u64 {
+            let str = opt_p(MacGfx.cf_str_bytes(rs.cf_str_bytes, Option<std.ffi.Ptr<()>>.None, p_at<u8>(rs.font_buf), std.ffi.CLong.from_i64(n.to_i64()), 0x08000100u32, 0u8))
+            if str != 0u64 {
+                font = opt_p(MacGfx.font_create_name(rs.ct_font_name, pv(str), pt, Option<std.ffi.Ptr<()>>.None))
+                MacGfx.cf_release(rs.cf_release, pv(str))
+            }
+        }
+    }
+    if font == 0u64 {
+        let kind: u32 = if face == 4u8 || face == 6u8 { 1u32 } else if face == 2u8 || face == 3u8 { 3u32 } else { 2u32 }
+        font = opt_p(MacGfx.font_create_ui(rs.ct_font_ui, kind, pt, Option<std.ffi.Ptr<()>>.None))
+    }
+    if font != 0u64 && rs.font_cache != 0u64 && key != 0u64 {
+        let i = 0u64
+        let placed = false
+        while i < 16u64 {
+            let addr = rs.font_cache + i * 16u64
+            let e = m_at<FontCacheEntry>(addr).read()
+            if e.key == 0u64 {
+                m_at<FontCacheEntry>(addr).write(FontCacheEntry { key: key, font: font })
+                placed = true
+                break
+            }
+            i += 1u64
+        }
+        if !placed {
+            let e = m_at<FontCacheEntry>(rs.font_cache).read()
+            if e.font != 0u64 && rs.cf_release != 0u64 { MacGfx.cf_release(rs.cf_release, pv(e.font)) }
+            m_at<FontCacheEntry>(rs.font_cache).write(FontCacheEntry { key: key, font: font })
+        }
+    }
+    font
+}
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 invalidate font cache on font change');
+@c_fn("blood_ui_font")
+pub fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 {
+    let _ = (face, weight)
+    provide { std.Unsafe } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.font_buf == 0u64 { return 0u64 }
+        let buf: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(st.font_buf)
+        let n = if spec.len < 127u64 { spec.len } else { 127u64 }
+        let i = 0u64
+        while i < n {
+            buf.write_at(i, spec[i])
+            i += 1u64
+        }
+        buf.write_at(n, 0u8)
+        1u64
+    }
+}
+OLDV24
+@c_fn("blood_ui_font")
+pub fn font(host: u64, face: u64, spec: [u8], weight: u64) -> u64 {
+    let _ = (face, weight)
+    provide { std.Unsafe, MacGfx } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.font_buf == 0u64 { return 0u64 }
+        let buf: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(st.font_buf)
+        let n = if spec.len < 127u64 { spec.len } else { 127u64 }
+        let i = 0u64
+        while i < n {
+            buf.write_at(i, spec[i])
+            i += 1u64
+        }
+        buf.write_at(n, 0u8)
+        if st.render != 0u64 {
+            let rs = read_render(st.render)
+            font_cache_clear(rs)
+        }
+        1u64
+    }
+}
+NEWV24
+
+# remove ownership releases of the now-cached font in draw_run / measure paths
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 draw run no font release 1');
+    let buf = cmalloc(byte_len)
+    if buf.raw() == 0u64 { MacGfx.cf_release(rs.cf_release, pv(font)); return }
+OLDV24
+    let buf = cmalloc(byte_len)
+    if buf.raw() == 0u64 { return }
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 draw run no font release 2');
+    if str == 0u64 { MacGfx.cf_release(rs.cf_release, pv(font)); return }
+    let comps = m_at<f64>(rs.color_scratch)
+OLDV24
+    if str == 0u64 { return }
+    let comps = m_at<f64>(rs.color_scratch)
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 draw run no font release 3');
+    if color == 0u64 {
+        MacGfx.cf_release(rs.cf_release, pv(str))
+        MacGfx.cf_release(rs.cf_release, pv(font))
+        return
+    }
+OLDV24
+    if color == 0u64 {
+        MacGfx.cf_release(rs.cf_release, pv(str))
+        return
+    }
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 draw run no font release 4');
+    MacGfx.cf_release(rs.cf_release, pv(color))
+    MacGfx.cf_release(rs.cf_release, pv(str))
+    MacGfx.cf_release(rs.cf_release, pv(font))
+}
+OLDV24
+    MacGfx.cf_release(rs.cf_release, pv(color))
+    MacGfx.cf_release(rs.cf_release, pv(str))
+}
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 render measure no font release 1');
+    let buf = cmalloc(text.len)
+    if buf.raw() == 0u64 {
+        MacGfx.cf_release(rs.cf_release, pv(font))
+        return 0.0f32
+    }
+OLDV24
+    let buf = cmalloc(text.len)
+    if buf.raw() == 0u64 {
+        return 0.0f32
+    }
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 render measure no font release 2');
+    if str == 0u64 {
+        MacGfx.cf_release(rs.cf_release, pv(font))
+        return 0.0f32
+    }
+OLDV24
+    if str == 0u64 {
+        return 0.0f32
+    }
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 render measure no font release 3');
+    MacGfx.cf_release(rs.cf_release, pv(str))
+    MacGfx.cf_release(rs.cf_release, pv(font))
+    width
+OLDV24
+    MacGfx.cf_release(rs.cf_release, pv(str))
+    width
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 render font metrics no font release');
+    out[3u64] = MacGfx.font_cap(rs.ct_font_cap, pv(font)).to_f32()
+    MacGfx.cf_release(rs.cf_release, pv(font))
+    4u64
+OLDV24
+    out[3u64] = MacGfx.font_cap(rs.ct_font_cap, pv(font)).to_f32()
+    4u64
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 fast square rect fill');
+fn fill_rrect(rs: RenderState, x: f64, y: f64, w: f64, h: f64, rtl: f32, rtr: f32, rbr: f32, rbl: f32, cr: f64, cg: f64, cb: f64, ca: f64) needs { MacGfx, std.Unsafe } {
+    MacGfx.set_rgb_fill(rs.cg_rgb_fill, pv(rs.ctx), cr, cg, cb, ca)
+    rrect_path(rs, x, y, w, h, rtl, rtr, rbr, rbl)
+    MacGfx.fill_path(rs.cg_fill_path, pv(rs.ctx))
+}
+OLDV24
+fn fill_rrect(rs: RenderState, x: f64, y: f64, w: f64, h: f64, rtl: f32, rtr: f32, rbr: f32, rbl: f32, cr: f64, cg: f64, cb: f64, ca: f64) needs { MacGfx, std.Unsafe } {
+    let maxr = rtl
+    let maxr = if rtr > maxr { rtr } else { maxr }
+    let maxr = if rbr > maxr { rbr } else { maxr }
+    let maxr = if rbl > maxr { rbl } else { maxr }
+    MacGfx.set_rgb_fill(rs.cg_rgb_fill, pv(rs.ctx), cr, cg, cb, ca)
+    if maxr <= 0.01f32 {
+        MacGfx.fill_rect(rs.cg_fill_rect, pv(rs.ctx), x, rs.h.to_f64() - (y + h), w, h)
+    } else {
+        rrect_path(rs, x, y, w, h, rtl, rtr, rbr, rbl)
+        MacGfx.fill_path(rs.cg_fill_path, pv(rs.ctx))
+    }
+}
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 draw_quad optional gstate');
+    MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+    if has_clip { apply_clip(rs, clx, cly, clw, clh, cr0, cr1, cr2, cr3) }
+    let bw64 = if bw > 0.0f32 { bw.to_f64() } else { 0.0 }
+OLDV24
+    if has_clip {
+        MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+        apply_clip(rs, clx, cly, clw, clh, cr0, cr1, cr2, cr3)
+    }
+    let bw64 = if bw > 0.0f32 { bw.to_f64() } else { 0.0 }
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 draw_quad optional restore');
+        } else {
+            fill_rrect(rs, rx.to_f64(), ry.to_f64(), rw.to_f64(), rh.to_f64(), rtl, rtr, rbr, rbl, fr, fg, fb, fa)
+        }
+    }
+    MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx))
+}
+OLDV24
+        } else {
+            fill_rrect(rs, rx.to_f64(), ry.to_f64(), rw.to_f64(), rh.to_f64(), rtl, rtr, rbr, rbl, fr, fg, fb, fa)
+        }
+    }
+    if has_clip { MacGfx.restore_gstate(rs.cg_restore, pv(rs.ctx)) }
+}
+NEWV24
+
+replace_once(<<'OLDV24', <<'NEWV24', 'v24 no redundant clear rect');
+    MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+    MacGfx.clear_rect(rs.cg_clear_rect, pv(rs.ctx), 0.0, 0.0, w, h)
+    MacGfx.set_rgb_fill(rs.cg_rgb_fill, pv(rs.ctx), 0.11, 0.11, 0.12, 1.0)
+    MacGfx.fill_rect(rs.cg_fill_rect, pv(rs.ctx), 0.0, 0.0, w, h)
+OLDV24
+    MacGfx.save_gstate(rs.cg_save, pv(rs.ctx))
+    MacGfx.set_rgb_fill(rs.cg_rgb_fill, pv(rs.ctx), 0.11, 0.11, 0.12, 1.0)
+    MacGfx.fill_rect(rs.cg_fill_rect, pv(rs.ctx), 0.0, 0.0, w, h)
+NEWV24
+
+}
+
+
+# v25: nest MacGfx under std.Unsafe in blood_ui_font as the service wiring requires.
+if (index($src, $marker_v25) < 0) {
+
+replace_once(<<'OLDV25', <<'NEWV25', 'v25 marker');
+// rterm mac-host patch v24: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames with context fallback, full dead-key composition, cached fonts, fast opaque frames and custom-only edge resize.
+OLDV25
+// rterm mac-host patch v25: resize, chords, icon pack images, layers, blur, custom mono font, clipboard, frameless chrome, zoom, responsive host drag, top-edge drag maximize, edge cursors, explicit click activation, display-native BGRA frames with context fallback, full dead-key composition, cached fonts, fast opaque frames and custom-only edge resize.
+NEWV25
+
+replace_once(<<'OLDV25', <<'NEWV25', 'v25 font provider nesting');
+    provide { std.Unsafe, MacGfx } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.font_buf == 0u64 { return 0u64 }
+OLDV25
+    provide { std.Unsafe } {
+    provide { MacGfx } {
+        if host == 0u64 { return 0u64 }
+        let sp: std.ffi.MutPtr<HostState> = std.ffi.MutPtr.from_raw(host)
+        let st = sp.read()
+        if st.font_buf == 0u64 { return 0u64 }
+NEWV25
+
+replace_once(<<'OLDV25', <<'NEWV25', 'v25 font provider close');
+        if st.render != 0u64 {
+            let rs = read_render(st.render)
+            font_cache_clear(rs)
+        }
+        1u64
+    }
+}
+OLDV25
+        if st.render != 0u64 {
+            let rs = read_render(st.render)
+            font_cache_clear(rs)
+        }
+        1u64
+    }
+    }
+}
+NEWV25
 
 }
 
