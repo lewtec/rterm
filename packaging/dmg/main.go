@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/anchore/quill/quill"
 	"github.com/leaanthony/dmg/dmg"
 	"github.com/leaanthony/dmg/icns"
 )
@@ -134,6 +135,19 @@ func build(cfg config) (string, error) {
 	appIcon := filepath.Join(resources, "AppIcon.icns")
 	if err := icns.EncodeFile(appIcon, cfg.Icon); err != nil {
 		return "", fmt.Errorf("encode icns: %w", err)
+	}
+
+	// The linker only ad-hoc signs each Mach-O slice, which leaves the bundle
+	// without a resource seal. macOS reports such a quarantined download as
+	// damaged, so sign the whole bundle (Info.plist + CodeResources bound).
+	if !cfg.AllowNonMachO {
+		signCfg, err := quill.NewSigningConfigFromPEMs(app, "", "", "", false)
+		if err != nil {
+			return "", fmt.Errorf("prepare app signature: %w", err)
+		}
+		if err := quill.Sign(*signCfg); err != nil {
+			return "", fmt.Errorf("sign app bundle: %w", err)
+		}
 	}
 
 	background := filepath.Join(cfg.Stage, "background.png")
