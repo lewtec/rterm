@@ -58,10 +58,18 @@ if [[ -z "$lib_dir" || ! -d "$lib_dir" ]]; then
 fi
 
 mkdir -p "$prefix/bin" "$prefix/include"
-stamp="zig=$zig_bin|lib=$lib_dir|version=$zig_version"
+stamp="v2|zig=$zig_bin|lib=$lib_dir|version=$zig_version"
 if [[ ! -d "$prefix/include/zig-lib" || "$(cat "$prefix/zig.stamp" 2>/dev/null || true)" != "$stamp" ]]; then
   rm -rf "$prefix/include/zig-lib"
-  cp -al "$lib_dir" "$prefix/include/zig-lib" 2>/dev/null || cp -a "$lib_dir" "$prefix/include/zig-lib"
+  tmp_zig_lib="$prefix/include/.zig-lib.tmp.$$"
+  rm -rf "$tmp_zig_lib"
+  # Hard-link when possible; a cross-filesystem -al attempt can leave a
+  # partial tree behind, so fall back to a fresh recursive copy.
+  if ! cp -al "$lib_dir" "$tmp_zig_lib" 2>/dev/null; then
+    rm -rf "$tmp_zig_lib"
+    cp -a "$lib_dir" "$tmp_zig_lib"
+  fi
+  mv "$tmp_zig_lib" "$prefix/include/zig-lib"
   printf '%s\n' "$stamp" > "$prefix/zig.stamp"
 fi
 
