@@ -126,6 +126,8 @@ pub struct LivePane {
     pub verbose_log: Option<str>,
     pub log_seen: u64,
     pub saw_output: bool,
+    pub tx_pending: std.bytes.Bytes,
+    pub tx_off: u64,
 }
 
 pub struct RtermUi {
@@ -930,6 +932,8 @@ fn attach_place(
         verbose_log: verbose,
         log_seen: 0u64,
         saw_output: false,
+        tx_pending: std.bytes.Bytes.new(),
+        tx_off: 0u64,
     })
     reset_pane_view(mut state, true)
     state.notice = .None
@@ -1001,8 +1005,38 @@ priv fn clipboard_chord(
     }
 }
 
+fn flush_entry_tx(mut entry: LivePane) needs { pty.PtySys, std.os.Libc } {
+    if entry.session.has_pending_tx() {
+        let _ = try { entry.session.flush_tx()? }
+    }
+    let pending_len = entry.tx_pending.view_of().len
+    if entry.tx_off < pending_len && entry.session.pending_tx_len() < 262144u64 {
+        let remain = pending_len - entry.tx_off
+        let take = if remain > 65536u64 { 65536u64 } else { remain }
+        let chunk_copy = std.bytes.Bytes.with_capacity(take)
+        chunk_copy.push_bytes(entry.tx_pending.view_of()[entry.tx_off .. entry.tx_off + take])
+        let sent_ok = match try { entry.session.send(chunk_copy.view_of())? } {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+        if sent_ok { entry.tx_off += take }
+    }
+    let after_len = entry.tx_pending.view_of().len
+    if entry.tx_off >= after_len {
+        if after_len > 0u64 {
+            entry.tx_pending.clear()
+            entry.tx_off = 0u64
+        }
+    } else if entry.tx_off > 4096u64 {
+        let rem = after_len - entry.tx_off
+        entry.tx_pending.copy_within(0u64, entry.tx_off, rem)
+        entry.tx_pending.truncate(rem)
+        entry.tx_off = 0u64
+    }
+}
+
 fn send_actions(
-    mut session: ui.terminal.LocalSession,
+    mut entry: LivePane,
     host: u64,
     move actions: Vec<ui.terminal.PaneAction>,
 ) -> Option<str> needs { pty.PtySys, std.os.Libc, ui.WindowHost } {
@@ -1011,10 +1045,10 @@ fn send_actions(
     for action in move drained {
         match move action {
             .SendBytes(bytes) => {
-                let _ = try { session.send(bytes.view_of())? }
+                entry.tx_pending.push_bytes(bytes.view_of())
             },
             .ResizePty { size, pixels } => {
-                let _ = try { session.resize(size, pixels)? }
+                let _ = try { entry.session.resize(size, pixels)? }
             },
             .CopyText(text) => {
                 clipboard_write_text(host, text)
@@ -1025,6 +1059,7 @@ fn send_actions(
             .OpenLink(_) | .Bell | .TitleChanged(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => (),
         }
     }
+    flush_entry_tx(mut entry)
     paste_request
 }
 
@@ -1034,13 +1069,13 @@ fn handle_pane_actions(
     move actions: Vec<ui.terminal.PaneAction>,
     now_ns: u64,
 ) -> LivePane needs { pty.PtySys, std.os.Libc, ui.WindowHost } {
-    let paste = send_actions(mut entry.session, host, move actions)
+    let paste = send_actions(mut entry, host, move actions)
     match paste {
         .Some(text) => {
             if text.len > 0u64 {
                 let next: Vec<ui.terminal.PaneAction> = Vec.new()
                 entry.pane.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut next)
-                let _ = send_actions(mut entry.session, host, move next)
+                let _ = send_actions(mut entry, host, move next)
             }
         },
         .None => (),
@@ -1185,40 +1220,54 @@ fn poll_entry(
     std.bytes.Bytes.clear(mut state.rx)
     let limits = ui.terminal.KittyTransferLimits.none()
     let mut_exit: Option<pty.ExitStatus> = .None
-    let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut state.rx)
     let had_data = false
-    match read_result {
-        .Ok(ui.terminal.PollRead.Ready(n)) => {
-            if n > 0u64 {
-                state.last_output_ns = now_ns
-                let actions: Vec<ui.terminal.PaneAction> = Vec.new()
-                let data = state.rx.view_of()
-                entry.pane.feed_local(data, now_ns, limits, mut actions)
-                entry = handle_pane_actions(move entry, host, move actions, now_ns)
-                entry.pane.mark_presented()
-                if !entry.saw_output {
-                    entry.saw_output = true
-                    state.store.note_tty(entry.place_id)
+    let read_chunks = 0u64
+    let read_open = true
+    while read_open && read_chunks < 8u64 {
+        let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut state.rx)
+        match read_result {
+            .Ok(ui.terminal.PollRead.Ready(n)) => {
+                if n > 0u64 {
+                    read_chunks += 1u64
+                } else {
+                    read_open = false
                 }
-                had_data = true
-                if active { changed = true }
-            }
-        },
-        .Ok(ui.terminal.PollRead.Pending) => (),
-        .Ok(ui.terminal.PollRead.Eof) => {
-            mut_exit = entry.session.try_wait()
-            if mut_exit is .None {
-                mut_exit = .Some(pty.ExitStatus.Unknown)
-            }
-            changed = true
-        },
-        .Err(_) => {
-            mut_exit = entry.session.try_wait()
-            if mut_exit is .None {
-                mut_exit = .Some(pty.ExitStatus.Unknown)
-            }
-            changed = true
-        },
+            },
+            .Ok(ui.terminal.PollRead.Pending) => {
+                read_open = false
+            },
+            .Ok(ui.terminal.PollRead.Eof) => {
+                mut_exit = entry.session.try_wait()
+                if mut_exit is .None {
+                    mut_exit = .Some(pty.ExitStatus.Unknown)
+                }
+                changed = true
+                read_open = false
+            },
+            .Err(_) => {
+                mut_exit = entry.session.try_wait()
+                if mut_exit is .None {
+                    mut_exit = .Some(pty.ExitStatus.Unknown)
+                }
+                changed = true
+                read_open = false
+            },
+        }
+    }
+    let received_len = state.rx.view_of().len
+    if received_len > 0u64 {
+        state.last_output_ns = now_ns
+        let actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        let data = state.rx.view_of()
+        entry.pane.feed_local(data, now_ns, limits, mut actions)
+        entry = handle_pane_actions(move entry, host, move actions, now_ns)
+        entry.pane.mark_presented()
+        if !entry.saw_output {
+            entry.saw_output = true
+            state.store.note_tty(entry.place_id)
+        }
+        had_data = true
+        if active { changed = true }
     }
     if mut_exit is .None {
         if entry.session.try_wait() is .Some(status) {
@@ -1236,9 +1285,7 @@ fn poll_entry(
         entry = handle_pane_actions(move entry, host, move tick_actions, now_ns)
         if active { changed = true }
     }
-    if entry.session.has_pending_tx() {
-        let _ = try { entry.session.flush_tx()? }
-    }
+    flush_entry_tx(mut entry)
     match entry.verbose_log {
         .Some(path) => {
             if now_ns >= state.last_log_poll_ns && now_ns - state.last_log_poll_ns >= 250_000_000u64 {
