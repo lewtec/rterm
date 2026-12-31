@@ -8,6 +8,12 @@
 #define RTERM_WEAK
 #endif
 
+RTERM_WEAK uint64_t blood_ui_set_window_chrome(uint64_t host, uint64_t enabled) {
+    (void)host;
+    (void)enabled;
+    return 0u;
+}
+
 RTERM_WEAK uint64_t blood_ui_window_minimize(uint64_t host) {
     (void)host;
     return 0u;
