@@ -3433,16 +3433,23 @@ pub fn run_ui(handle: u64) -> u8 needs {
     r.set_idle_wait_ms(16u64)
     let state = handle
     let opened = false
+    let pending_redraw = false
+    let last_redraw_ns = 0u64
     while true {
-        if poll_background(handle) {
-            r.invalidate(ui.app.MAIN)
-        }
+        let changed = poll_background(handle)
         let now_ns = std.sys.Clock.now()
         let probe = std.hot.box_take<RtermUi>(handle)
         let streaming = probe.last_output_ns != 0u64
             && now_ns >= probe.last_output_ns
             && now_ns - probe.last_output_ns <= 300_000_000u64
         std.hot.box_put<RtermUi>(handle, move probe)
+        if changed { pending_redraw = true }
+        let min_frame_ns = if streaming { 6_000_000u64 } else { 0u64 }
+        if pending_redraw && now_ns >= last_redraw_ns && now_ns - last_redraw_ns >= min_frame_ns {
+            r.invalidate(ui.app.MAIN)
+            pending_redraw = false
+            last_redraw_ns = now_ns
+        }
         r.set_idle_wait_ms(if streaming { 2u64 } else { 16u64 })
         if !r.next(mut state, shell_runner, draw_runner, on_runner) {
             break
