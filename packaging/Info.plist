@@ -26,6 +26,8 @@
 	<string>public.app-category.developer-tools</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>rterm connects to herdr, tmux, and screen sessions on the local hosts you add.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026</string>
 	<key>CFBundleDocumentTypes</key>

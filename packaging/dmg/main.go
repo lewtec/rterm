@@ -118,6 +118,11 @@ func build(cfg config) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read plist: %w", err)
 	}
+	// macOS 15 blocks LAN traffic for an app with no local network usage
+	// description, and never shows the permission prompt.
+	if !strings.Contains(string(plist), "<key>NSLocalNetworkUsageDescription</key>") {
+		return "", fmt.Errorf("%s has no NSLocalNetworkUsageDescription", cfg.Plist)
+	}
 	stamped := strings.ReplaceAll(string(plist), "__VERSION__", cfg.Version)
 	if err := os.WriteFile(filepath.Join(contents, "Info.plist"), []byte(stamped), 0o644); err != nil {
 		return "", err

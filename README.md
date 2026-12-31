@@ -118,4 +118,6 @@ The app icon is one file, `packaging/icon.png`. bloody-apps derives the app icon
 
 The DMG is unsigned. First open: right-click rterm → Open.
 
+macOS 15 and later ask before an app reaches a LAN host or a `.local` name. Allow rterm in System Settings → Privacy & Security → Local Network. The first attach can fail while the prompt is open; attach again after allowing it. Tailscale routes use the VPN interface and do not need that permission.
+
 Design rules live in [SPEC.md](SPEC.md).
