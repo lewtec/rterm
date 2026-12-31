@@ -11,7 +11,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/rterm"
 prefix="${BLOODY_CC_PREFIX:-$cache/bloody-cc}"
-commit="${BLOODY_APPS_COMMIT:-ccee093315577ec77b19c3d61d10fdd5da846c6e}"
+commit="${BLOODY_APPS_COMMIT:-75d9692d1e31d7657cb80c24be878c279f9c0b11}"
 
 blood_bin="${BLOOD:-}"
 if [[ -z "$blood_bin" ]]; then
@@ -179,36 +179,8 @@ if [[ ! -f "$src/package.blood" ]]; then
   mv "$tmp" "$src"
 fi
 
-# Blood 0.0.28 encodes TextRun.size_milli in 1/64 pt, while this bloody-apps
-# snapshot decodes it as 1/16 pt (4x oversized glyphs). Patch the embedded
-# pure-Blood hosts in the cached source before building the CLI.
-patch_host() {
-  local file="$1" pattern="$2" replacement="$3"
-  perl -0pi -e "s{\Q$pattern\E}{$replacement}g" "$file"
-  if ! grep -Fq "$replacement" "$file"; then
-    echo "prepare-bloody-cc: failed to patch $file for Blood 0.0.28 text ABI" >&2
-    exit 1
-  fi
-}
-patch_host "$src/src/linux_ffi.blood" \
-  "let size_pt = (size_milli.to_f64() / 16.0)" \
-  "let size_pt = (size_milli.to_f64() / 64.0)"
-patch_host "$src/src/android_ffi.blood" \
-  "let size_pt = (size_milli.to_f64() / 16.0)" \
-  "let size_pt = (size_milli.to_f64() / 64.0)"
-patch_host "$src/src/mac_ffi.blood" \
-  "let pt = size_milli.to_f64() / 16.0" \
-  "let pt = size_milli.to_f64() / 64.0"
-patch_host "$src/src/mac_ffi.blood" \
-  "let sm_f = size_pt * 16.0f32 + 0.5f32" \
-  "let sm_f = size_pt * 64.0f32 + 0.5f32"
-# Add autorelease pools, live resize and chord keys to the macOS pure-Blood host.
-perl "$root/scripts/patch-mac-host.pl" "$src/src/mac_ffi.blood"
-# Keep Ctrl/Super chords printable in the Linux pure-Blood host.
-perl "$root/scripts/patch-linux-host.pl" "$src/src/linux_ffi.blood"
-
 cli="$prefix/bin/bloody-apps"
-cli_stamp="commit=$commit|blood=$blood_bin|text_abi=64|mac_host=v33|linux_host=v7"
+cli_stamp="commit=$commit|blood=$blood_bin"
 if [[ ! -x "$cli" || "$(cat "$prefix/bloody-apps.stamp" 2>/dev/null || true)" != "$cli_stamp" ]]; then
   tmpcli="$prefix/bin/bloody-apps.tmp"
   rm -f "$tmpcli"

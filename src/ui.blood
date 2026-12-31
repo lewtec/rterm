@@ -3,6 +3,7 @@ namespace rterm.app
 
 /// Native window actions for the custom frameless title bar.
 pub extern service WindowChrome {
+    fn set_custom_chrome(host: u64, enabled: u64) -> u64 = "blood_ui_set_window_chrome"
     fn minimize(host: u64) -> u64 = "blood_ui_window_minimize"
     fn zoom(host: u64) -> u64 = "blood_ui_window_zoom"
     fn drag_begin(host: u64) -> u64 = "blood_ui_window_drag_begin"
@@ -3626,6 +3627,7 @@ pub fn run_ui(handle: u64) -> u8 needs {
             // selection and cell positions line up with the rendered glyphs.
             let host = r.window_handle(ui.app.MAIN)
             if host != 0u64 {
+                let _ = WindowChrome.set_custom_chrome(host, 1u64)
                 let sample_w = ui.WindowHost.measure_text(
                     host,
                     b"MMMMMMMMMM",
