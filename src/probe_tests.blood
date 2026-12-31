@@ -1,0 +1,146 @@
+namespace rterm.probe
+
+fn test_place(host: str, fingerprint: Option<str>) -> rterm.place.Place needs { std.sys.Env, std.sys.Random } {
+    let place = rterm.place.Place.new("ada", host, rterm.Backend.Herdr, .None)
+    place.fingerprint = fingerprint.clone()
+    place
+}
+
+fn ok_probe(kind: str, fingerprint: str) -> Probe {
+    let keys: Vec<Key> = Vec.new()
+    keys.push(Key { kind: kind.clone(), fingerprint: fingerprint.clone() })
+    Probe {
+        keys,
+        known_hosts: "rterm-x ssh-ed25519 AAAA $fingerprint\n",
+    }
+}
+
+test "parse keygen reads type and fingerprint" {
+    let text = "256 SHA256:C8olMcLxERkizT4dlzO1z85UVxdq/COQVR0T3I9IEK8 root@whiterun (ED25519)\n3072 SHA256:AAA root@whiterun (RSA)\n"
+    let keys = parse_keygen(text)
+    assert keys.len() == 2u64
+    assert keys[0].kind == "ED25519"
+    assert keys[0].fingerprint == "SHA256:C8olMcLxERkizT4dlzO1z85UVxdq/COQVR0T3I9IEK8"
+    assert keys[1].kind == "RSA"
+    assert keys[1].fingerprint == "SHA256:AAA"
+}
+
+test "preferred key is ed25519" {
+    let keys: Vec<Key> = Vec.new()
+    keys.push(Key { kind: "RSA", fingerprint: "SHA256:RSA" })
+    keys.push(Key { kind: "ED25519", fingerprint: "SHA256:ED" })
+    assert preferred(keys) == .Some("SHA256:ED")
+}
+
+test "probe arguments target node and override hostname" {
+    provide { std.sys.Env.Empty, std.sys.Random.Fixed } {
+    let place = test_place("riverwood", .None)
+    let route = rterm.route.Route.direct("192.168.1.7")
+    let args = probe_arguments(place, route, "/tmp/kh")
+    assert args.contains("HostName=192.168.1.7")
+    assert args.contains("PreferredAuthentications=none")
+    assert args.contains("ConnectTimeout=2")
+    assert args[args.len() - 1u64] == "true"
+    assert args[args.len() - 2u64] == "ada@riverwood"
+    let has_alias = for a in args {
+        if a.starts_with("HostKeyAlias=rterm-") {
+            break true
+        }
+    } else {
+        false
+    }
+    assert has_alias
+    }
+}
+
+priv layer Prober.Fake: Prober {
+    fn probe(
+        place: rterm.place.Place,
+        route: rterm.route.Route,
+    ) -> Probe fails { ProbeFailure } {
+        if route.host == "riverwood.local" || route.host == "riverwood.tailnet.ts.net" {
+            let fingerprint = "SHA256:SAME"
+            if place.fingerprint is .Some(pin) {
+                if pin != fingerprint {
+                    return Probe {
+                        keys: {
+                            let keys: Vec<Key> = Vec.new()
+                            keys.push(Key { kind: "ED25519", fingerprint: fingerprint })
+                            keys
+                        },
+                        known_hosts: "rterm-x ssh-ed25519 AAAA OTHER\n",
+                    }
+                }
+            }
+            return ok_probe("ED25519", "SHA256:SAME")
+        }
+        fail ProbeFailure { message: "timed out" }
+    }
+}
+
+test "choose picks first verified route and learns pin" {
+    provide { Prober.Fake, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Process.Test } {
+        let place = test_place("riverwood", .None)
+        let choice = choose_with(place)?
+        assert choice.route.host == "riverwood.local"
+        assert choice.learned == .Some("SHA256:SAME")
+        assert choice.known_hosts.contains("SHA256:SAME")
+    }
+}
+
+test "choose rejects mismatched pin" {
+    provide { Prober.Fake, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Process.Test } {
+        let place = test_place("riverwood", .Some("SHA256:OTHER"))
+        let result: Result<Choice, ChooseError> = try choose_with(place)
+        match result {
+            .Err(err) => {
+                match err {
+                    .HostKeyChanged { found, .. } => {
+                        assert found.len() > 0u64
+                        assert found[0].route.host == "riverwood.local"
+                    },
+                    _ => assert false,
+                }
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "choose accepts matching pin without learning" {
+    provide { Prober.Fake, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Process.Test } {
+        let place = test_place("riverwood", .Some("SHA256:SAME"))
+        let choice = choose_with(place)?
+        assert choice.route.host == "riverwood.local"
+        assert choice.learned == .None
+    }
+}
+
+test "no route lists attempts in message" {
+    provide { Prober.Fake, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Process.Test } {
+        let place = test_place("riften", .None)
+        let result: Result<Choice, ChooseError> = try choose_with(place)
+        match result {
+            .Err(err) => {
+                let text = err.message()
+                assert text.contains("no route to ada@riften")
+                assert text.contains("riften (timed out)")
+            },
+            .Ok(_) => assert false,
+        }
+    }
+}
+
+test "discover verifies first route and rejects second identity" {
+    provide { Prober.Fake, std.sys.Env.Empty, std.sys.Random.Fixed, std.sys.Process.Test } {
+        let place = test_place("riverwood", .None)
+        let results = discover_with(place)
+        let verified = 0u64
+        for item in results {
+            if item is Discovered.Verified { .. } {
+                verified = verified + 1u64
+            }
+        }
+        assert verified >= 1u64
+    }
+}

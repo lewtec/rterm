@@ -1,0 +1,54 @@
+namespace rterm.progress
+
+test "begin clears crumbs when asked" {
+    let progress = ConnectProgress.new()
+    progress.begin(true)
+    progress.ingest("debug1: Connecting to remote.example [10.0.0.2] port 22.")
+    assert progress.crumbs().len() == 1u64
+    progress.begin(false)
+    assert progress.crumbs().len() == 1u64
+    assert progress.is_visible()
+    progress.begin(true)
+    assert progress.crumbs().len() == 0u64
+    assert progress.headline() == rterm.attach.CONNECTING_TITLE
+}
+
+test "ingest updates headline and caps crumbs" {
+    let progress = ConnectProgress.new()
+    progress.begin(true)
+    progress.ingest("debug1: Connecting to remote.example [10.0.0.2] port 22.")
+    progress.ingest("debug1: Connection established.")
+    progress.ingest("debug1: Authenticating to remote.example:22 as 'ada'")
+    assert progress.headline() == "Authenticating to remote.example:22"
+    assert progress.crumbs().len() == 3u64
+    let i = 0u64
+    while i < MAX_CRUMBS {
+        progress.ingest("debug1: extra crumb $i")
+        i = i + 1u64
+    }
+    assert progress.crumbs().len() == MAX_CRUMBS
+}
+
+test "reveal hides and reset clears" {
+    let progress = ConnectProgress.new()
+    progress.begin(true)
+    let effect = progress.ingest("debug1: Next authentication method: password")
+    assert effect == .Some(rterm.trace.Event.RevealTerminal)
+    assert !progress.is_visible()
+    progress.begin(false)
+    progress.finish()
+    assert !progress.is_visible()
+    progress.begin(true)
+    progress.ingest("debug1: Connection established.")
+    progress.reset()
+    assert !progress.is_visible()
+    assert progress.crumbs().len() == 0u64
+    assert progress.headline() == rterm.attach.CONNECTING_TITLE
+}
+
+test "ingest ignored while hidden" {
+    let progress = ConnectProgress.new()
+    progress.ingest("debug1: Connecting to remote.example [10.0.0.2] port 22.")
+    assert progress.crumbs().len() == 0u64
+    assert progress.headline() == rterm.attach.CONNECTING_TITLE
+}

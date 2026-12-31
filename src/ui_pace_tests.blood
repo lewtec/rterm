@@ -1,0 +1,36 @@
+namespace rterm.app
+
+test "frame pacer coalesces streaming redraws while keeping poll responsive" {
+    let pacer = FramePacer.idle()
+    let (p1, due, wait_ms) = pacer.observe(true, 100u64, 0u64)
+    assert due
+    assert wait_ms == IDLE_WAIT_MS
+
+    let (p2, due, wait_ms) = p1.observe(true, 1_000_000u64, 100u64)
+    assert !due
+    assert wait_ms == STREAMING_WAIT_MS
+
+    let (p3, due, wait_ms) = p2.observe(false, 6_100_000u64, 100u64)
+    assert due
+    assert wait_ms == STREAMING_WAIT_MS
+
+    let (p4, due, wait_ms) = p3.observe(true, 500_000_000u64, 100u64)
+    assert due
+    assert wait_ms == IDLE_WAIT_MS
+    let _ = p4
+}
+
+test "frame pacer keeps dirty state across sub-frame observations" {
+    let (p1, due, _) = FramePacer.idle().observe(true, 100u64, 0u64)
+    assert due
+    let (p2, due, _) = p1.observe(false, 1_000_000u64, 100u64)
+    assert !due
+    let (p3, due, _) = p2.observe(true, 2_000_000u64, 100u64)
+    assert !due
+    assert p3.last_redraw_ns == 100u64
+    assert p3.state is .Dirty
+    let (p4, due, wait4) = p3.observe(false, 6_100_000u64, 100u64)
+    assert due
+    assert wait4 == STREAMING_WAIT_MS
+    let _ = p4
+}

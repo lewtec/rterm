@@ -1,0 +1,100 @@
+namespace rterm.driver
+
+test "quotes shell arguments" {
+    assert shell_single_quote("foo") == "'foo'"
+    assert shell_single_quote("foo bar") == "'foo bar'"
+    assert shell_single_quote("it's") == "'it'\\''s'"
+}
+
+test "remote commands" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/ada")])?), std.sys.Random.Live } {
+        let tmux = rterm.place.Place.new("ada", "remote.example", rterm.Backend.Tmux, .Some("foo bar"))
+        assert remote_command(tmux) == "tmux new-session -A -s 'foo bar'"
+        let screen = rterm.place.Place.new("ada", "phone", rterm.Backend.Screen, .Some("foo"))
+        assert remote_command(screen) == "screen -d -R 'foo'"
+        let herdr = rterm.place.Place.new("ada", "riverwood", rterm.Backend.Herdr, .None)
+        let command = remote_command(herdr)
+        assert command.contains("/proc/")
+        assert command.contains("exec herdr")
+    }
+}
+
+test "ssh arguments pin host key and keepalives" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/ada")])?), std.sys.Random.Fixed } {
+        let place = rterm.place.Place.new("ada", "remote.example", rterm.Backend.Tmux, .Some("foo"))
+        let args = ssh_arguments(place, .None, .None)
+        assert args.len() > 5u64
+        assert args[0] == "-t"
+        assert args[1] == "-o"
+        assert args[2] == "ServerAliveInterval=5"
+        assert args[3] == "-o"
+        assert args[4] == "ServerAliveCountMax=2"
+        assert args[args.len() - 2u64] == "ada@remote.example"
+        assert args[args.len() - 1u64] == "exec \"$$SHELL\" -lc 'tmux new-session -A -s '\\''foo'\\'''"
+
+        let route = rterm.route.Route {
+            kind: rterm.route.RouteKind.Direct,
+            host: "100.64.0.7",
+            port: .Some(2222u16),
+            last: false,
+        }
+        let with_route = ssh_arguments(place, .Some(route), .None)
+        assert with_route.contains("HostName=100.64.0.7")
+        assert with_route.contains("StrictHostKeyChecking=yes")
+        assert with_route.contains("-p")
+        assert with_route.contains("2222")
+        assert with_route.contains("HostKeyAlias=rterm-${rterm.uuid_upper(place.id)}")
+    }
+}
+
+test "alias route keeps config hostname" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/ada")])?), std.sys.Random.Fixed } {
+        let place = rterm.place.Place.new("", "shellhub", rterm.Backend.Herdr, .None)
+        let route = rterm.route.Route.direct("shellhub")
+        let args = ssh_arguments(place, .Some(route), .None)
+        let has_hostname = for a in args {
+            if a.starts_with("HostName=") {
+                break true
+            }
+        } else {
+            false
+        }
+        assert !has_hostname
+        assert args[args.len() - 2u64] == "shellhub"
+    }
+}
+
+test "verbose log uses dash e" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/ada")])?), std.sys.Random.Fixed } {
+        let place = rterm.place.Place.new("ada", "remote.example", rterm.Backend.Herdr, .None)
+        let args = ssh_arguments(place, .None, .Some("/tmp/rterm-ssh.log"))
+        assert args[0] == "-t"
+        assert args[1] == "-v"
+        assert args[2] == "-E"
+        assert args[3] == "/tmp/rterm-ssh.log"
+    }
+}
+
+test "upload arguments use control path without tty" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/ada")])?), std.sys.Random.Fixed } {
+        let place = rterm.place.Place.new("ada", "remote.example", rterm.Backend.Herdr, .None)
+        let args = upload_arguments(place, .None, "/tmp/rterm-paste-x.png")
+        assert args.len() == 6u64
+        assert args[0] == "-o"
+        assert args[1] == "BatchMode=yes"
+        assert args[2] == "-o"
+        assert args[3] == "ControlPath=${control_path(place)}"
+        assert args[4] == "ada@remote.example"
+        assert args[5] == "cat > '/tmp/rterm-paste-x.png'"
+    }
+}
+
+test "control path is per place" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.from([("HOME", "/home/ada")])?), std.sys.Random.Live } {
+        let first = rterm.place.Place.new("ada", "remote.example", rterm.Backend.Herdr, .None)
+        let second = rterm.place.Place.new("ada", "remote.example", rterm.Backend.Herdr, .None)
+        assert control_path(first) != control_path(second)
+        assert control_path(first).contains(rterm.uuid_upper(first.id))
+        assert control_path(first).contains("/rterm/cm-")
+    }
+}

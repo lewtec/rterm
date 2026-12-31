@@ -1,0 +1,79 @@
+/// Connection progress overlay state fed by ssh verbose output.
+namespace rterm.progress
+
+pub const MAX_CRUMBS: u64 = 5u64
+
+@derive(Eq, Show)
+pub struct ConnectProgress {
+    priv is_visible: bool,
+    priv headline: str,
+    priv crumbs: Vec<str>,
+}
+
+pub fn ConnectProgress.new() -> ConnectProgress {
+    ConnectProgress {
+        is_visible: false,
+        headline: rterm.attach.CONNECTING_TITLE,
+        crumbs: Vec.new(),
+    }
+}
+
+pub fn ConnectProgress.is_visible(progress: ConnectProgress) -> bool {
+    progress.is_visible
+}
+
+pub fn ConnectProgress.headline(progress: ConnectProgress) -> str {
+    progress.headline.clone()
+}
+
+pub fn ConnectProgress.crumbs(progress: ConnectProgress) -> Vec<str> {
+    progress.crumbs.clone()
+}
+
+pub fn ConnectProgress.begin(mut progress: ConnectProgress, clear_crumbs: bool) {
+    if clear_crumbs {
+        progress.crumbs.clear()
+    }
+    progress.headline = rterm.attach.CONNECTING_TITLE
+    progress.is_visible = true
+}
+
+pub fn ConnectProgress.ingest(mut progress: ConnectProgress, raw: str) -> Option<rterm.trace.Event> {
+    if !progress.is_visible {
+        return .None
+    }
+    match rterm.trace.crumb(raw) {
+        .Some(crumb) => {
+            progress.crumbs.push(crumb)
+            if progress.crumbs.len() > MAX_CRUMBS {
+                let extra = progress.crumbs.len() - MAX_CRUMBS
+                progress.crumbs.drop_front(extra)
+            }
+        },
+        .None => (),
+    }
+    match rterm.trace.event(raw) {
+        .Some(rterm.trace.Event.Progress(text)) => {
+            if progress.headline == text {
+                return .None
+            }
+            progress.headline = text.clone()
+            .Some(rterm.trace.Event.Progress(text))
+        },
+        .Some(rterm.trace.Event.RevealTerminal) => {
+            progress.is_visible = false
+            .Some(rterm.trace.Event.RevealTerminal)
+        },
+        .None => .None,
+    }
+}
+
+pub fn ConnectProgress.finish(mut progress: ConnectProgress) {
+    progress.is_visible = false
+}
+
+pub fn ConnectProgress.reset(mut progress: ConnectProgress) {
+    progress.crumbs.clear()
+    progress.headline = rterm.attach.CONNECTING_TITLE
+    progress.is_visible = false
+}

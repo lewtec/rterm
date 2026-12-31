@@ -1,0 +1,30 @@
+namespace rterm
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.FsSys,
+        std.sys.SystemFs,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Random.Live,
+        std.sys.TlsRoots.Live,
+        std.sys.Dns.Live,
+        std.os.Libc,
+        pty.PtySys,
+        ui.terminal.KittyTransferSys,
+        ui.WindowHost,
+        rterm.app.WindowChrome,
+        std.tasks.Tasks = std.tasks.PoolTasks,
+    } {
+        std.sys.Process.ignore_sigpipe()
+        let catalog = rterm.catalog.CatalogIo.system()
+        let store = rterm.store.AppStore.new(catalog)
+        let handle = rterm.app.start_ui(move store)
+        let code = rterm.app.run_ui(handle)
+        rterm.app.finish_ui(handle)
+        code
+    }
+}

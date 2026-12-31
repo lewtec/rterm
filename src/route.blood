@@ -1,0 +1,434 @@
+/// Ways to reach a node: direct endpoints, mDNS names, and Tailscale peers.
+namespace rterm.route
+
+pub const TAILSCALE_TIMEOUT_NS: u64 = 2_000_000_000u64
+pub const MAX_CANDIDATES: u64 = 12u64
+pub const ROUTE_KINDS: [RouteKind; 3] = [
+    RouteKind.Direct,
+    RouteKind.Mdns,
+    RouteKind.Tailscale,
+]
+
+@derive(Copy, Eq, Hash, Show)
+pub enum RouteKind {
+    Direct,
+    Mdns,
+    Tailscale,
+}
+
+pub fn RouteKind.as_str(kind: RouteKind) -> str {
+    match kind {
+        .Direct => "direct",
+        .Mdns => "mdns",
+        .Tailscale => "tailscale",
+    }
+}
+
+pub fn RouteKind.label(kind: RouteKind) -> str {
+    match kind {
+        .Direct => "direct",
+        .Mdns => "mDNS",
+        .Tailscale => "Tailscale",
+    }
+}
+
+pub fn RouteKind.parse(value: str) -> Option<RouteKind> {
+    match value {
+        "direct" => .Some(RouteKind.Direct),
+        "mdns" => .Some(RouteKind.Mdns),
+        "tailscale" => .Some(RouteKind.Tailscale),
+        _ => .None,
+    }
+}
+
+@derive(Eq, Hash, Show)
+pub struct Route {
+    pub kind: RouteKind,
+    pub host: str,
+    pub port: Option<u16>,
+    pub last: bool,
+}
+
+pub fn Route.new(kind: RouteKind, host: str) -> Route {
+    Route {
+        kind,
+        host: host.clone(),
+        port: .None,
+        last: false,
+    }
+}
+
+pub fn Route.direct(host: str) -> Route {
+    Route.new(RouteKind.Direct, host)
+}
+
+pub fn Route.mdns(host: str) -> Route {
+    Route.new(RouteKind.Mdns, host)
+}
+
+pub fn Route.tailscale(host: str) -> Route {
+    Route.new(RouteKind.Tailscale, host)
+}
+
+pub fn Route.display(route: Route) -> str {
+    match route.port {
+        .Some(port) => {
+            let out = std.text.with_capacity(route.host.len() + 8u64)
+            out.push(route.host)
+            out.push(":")
+            out.push("$port")
+            out
+        },
+        .None => route.host.clone(),
+    }
+}
+
+pub fn Route.normalized(route: Route) -> Route {
+    Route {
+        kind: route.kind,
+        host: trim_host(route.host),
+        port: route.port,
+        last: route.last,
+    }
+}
+
+pub fn trim_host(host: str) -> str {
+    std.text.ascii_lower_str(std.text.trim_matches(std.text.trim(host), "."))
+}
+
+pub fn last_route(place: rterm.place.Place) -> Option<Route> {
+    for route in place.routes {
+        if route.last {
+            return .Some(route.clone())
+        }
+    }
+    .None
+}
+
+pub fn current(place: rterm.place.Place) -> Option<Route> needs {
+    std.sys.Env,
+    std.sys.Process,
+} {
+    match last_route(place) {
+        .Some(route) => .Some(route),
+        .None => {
+            let list = candidates(place)
+            if list.len() > 0u64 { .Some(list[0u64].clone()) } else { .None }
+        },
+    }
+}
+
+pub fn same_route(left: Route, right: Route) -> bool {
+    left.kind == right.kind
+        && std.text.ascii_lower_str(left.host) == std.text.ascii_lower_str(right.host)
+        && left.port == right.port
+}
+
+pub fn merge(mut routes: Vec<Route>, incoming: Vec<Route>) {
+    for route in incoming {
+        let normalized = route.normalized()
+        if normalized.host.is_empty() {
+            continue
+        }
+        if normalized.last {
+            for index in 0u64..routes.len() {
+                let existing = routes[index]
+                routes[index] = Route {
+                    kind: existing.kind,
+                    host: existing.host.clone(),
+                    port: existing.port,
+                    last: false,
+                }
+            }
+        }
+        let found: Option<u64> = for index in 0u64..routes.len() {
+            if same_route(routes[index], normalized) {
+                break .Some(index)
+            }
+        } else {
+            .None
+        }
+        match found {
+            .Some(index) => {
+                let existing = routes[index]
+                routes[index] = Route {
+                    kind: existing.kind,
+                    host: existing.host.clone(),
+                    port: existing.port,
+                    last: existing.last || normalized.last,
+                }
+            },
+            .None => routes.push(normalized.clone()),
+        }
+    }
+}
+
+pub fn remember(mut routes: Vec<Route>, route: Route) {
+    let marked = Route {
+        kind: route.kind,
+        host: route.host.clone(),
+        port: route.port,
+        last: true,
+    }
+    let incoming: Vec<Route> = Vec.new()
+    incoming.push(marked)
+    merge(mut routes, incoming)
+}
+
+pub fn is_address(host: str) -> bool {
+    if host.contains("[") || host.contains("]") {
+        return false
+    }
+    if host.contains(":") {
+        return true
+    }
+    if host.contains("@") {
+        return false
+    }
+    let parts = std.text.split(host, ".")
+    if parts.len() == 4u64 {
+        for part in parts {
+            if part.is_empty() || part.len() > 3u64 {
+                return false
+            }
+            for index in 0u64..part.len() {
+                let byte = std.text.byte(part, index)
+                if byte < 48u8 || byte > 57u8 {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+    false
+}
+
+pub fn mdns_name(host: str) -> Option<str> {
+    let trimmed = trim_host(host)
+    if trimmed.is_empty() || trimmed.contains("@") || is_address(trimmed) {
+        return .None
+    }
+    let parts = std.text.split(trimmed, ".")
+    if parts.len() == 0u64 {
+        return .None
+    }
+    let short = parts[0u64]
+    if short.is_empty() {
+        return .None
+    }
+    let candidate = std.text.concat(short, ".local")
+    if std.text.ascii_lower_str(trimmed) == std.text.ascii_lower_str(candidate) {
+        return .None
+    }
+    .Some(candidate)
+}
+
+fn tailscale_status() -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let program: str = match std.sys.Env.var_non_empty("RTERM_TAILSCALE") {
+        .Some(value) => value,
+        .None => "tailscale",
+    }
+    let args: Vec<str> = Vec.new()
+    args.push("status")
+    args.push("--json")
+    let output = match rterm.proc.run_bounded(program, args, TAILSCALE_TIMEOUT_NS) {
+        .Some(value) => value,
+        .None => return .None,
+    }
+    if !rterm.proc.exit_success(output.status) {
+        return .None
+    }
+    .Some(output.stdout.clone())
+}
+
+pub fn tailscale_routes(endpoint: str) -> Vec<Route> needs { std.sys.Process, std.sys.Env } {
+    let name = trim_host(endpoint)
+    let empty: Vec<Route> = Vec.new()
+    if name.is_empty() {
+        return empty
+    }
+    match tailscale_status() {
+        .Some(text) => routes_for_peer(text, name),
+        .None => empty,
+    }
+}
+
+pub fn candidates(place: rterm.place.Place) -> Vec<Route> needs {
+    std.sys.Env,
+    std.sys.Process,
+} {
+    let out: Vec<Route> = Vec.new()
+    if place.is_local() || place.routes.len() == 0u64 {
+        return out
+    }
+    for route in place.routes {
+        if route.last {
+            let one: Vec<Route> = Vec.new()
+            one.push(route.clone())
+            merge(mut out, one)
+        }
+    }
+    for route in place.routes {
+        let one: Vec<Route> = Vec.new()
+        one.push(route.clone())
+        merge(mut out, one)
+    }
+    let endpoint = place.endpoint_host()
+    match mdns_name(endpoint) {
+        .Some(name) => {
+            let one: Vec<Route> = Vec.new()
+            one.push(Route.mdns(name))
+            merge(mut out, one)
+        },
+        .None => (),
+    }
+    for route in tailscale_routes(endpoint) {
+        let one: Vec<Route> = Vec.new()
+        one.push(route.clone())
+        merge(mut out, one)
+    }
+    out.truncate(MAX_CANDIDATES)
+    out
+}
+
+pub fn routes_for_peer(json: str, name: str) -> Vec<Route> {
+    let routes: Vec<Route> = Vec.new()
+    let peers = parse_peers(json)
+    let wanted = trim_host(name)
+    let matched: Vec<Peer> = Vec.new()
+    for peer in peers {
+        if peer_matches(peer, wanted) {
+            matched.push(peer.clone())
+        }
+    }
+    for online_first in [true, false] {
+        for peer in matched {
+            if peer.online != online_first {
+                continue
+            }
+            let dns = trim_host(peer.dns_name)
+            if !dns.is_empty() {
+                let one: Vec<Route> = Vec.new()
+                one.push(Route.tailscale(dns))
+                merge(mut routes, one)
+            }
+            for ip in peer.ips {
+                let one: Vec<Route> = Vec.new()
+                one.push(Route.tailscale(ip.clone()))
+                merge(mut routes, one)
+            }
+        }
+    }
+    routes
+}
+
+pub struct Peer {
+    pub host_name: str,
+    pub dns_name: str,
+    pub ips: Vec<str>,
+    pub online: bool,
+}
+
+pub fn peer_matches(peer: Peer, wanted: str) -> bool {
+    if std.text.ascii_lower_str(peer.host_name) == wanted {
+        return true
+    }
+    let dns = trim_host(peer.dns_name)
+    if dns == wanted {
+        return true
+    }
+    let parts = std.text.split(dns, ".")
+    if parts.len() > 0u64 && std.text.ascii_lower_str(parts[0u64]) == wanted {
+        return true
+    }
+    for ip in peer.ips {
+        if std.text.ascii_lower_str(ip) == wanted {
+            return true
+        }
+    }
+    false
+}
+
+fn parse_peers(json: str) -> Vec<Peer> {
+    let out: Vec<Peer> = Vec.new()
+    let decoded: Result<std.json.Value, std.json.Bad> = try std.json.decode<std.json.Value>(json)
+    let root: std.json.Value = match decoded {
+        .Ok(value) => value,
+        .Err(_) => return out,
+    }
+    match root {
+        .Object { keys, values } => {
+            let count = std.num.min<u64>(keys.len(), values.len())
+            for index in 0u64..count {
+                let key = keys.get(index)
+                if key == "Self" {
+                    match peer_from(values.get(index).clone()) {
+                        .Some(peer) => out.push(peer),
+                        .None => (),
+                    }
+                } else if key == "Peer" {
+                    let entry = values.get(index).clone()
+                    match entry {
+                        .Object { keys: peer_keys, values: peer_values } => {
+                            let peer_count = std.num.min<u64>(peer_keys.len(), peer_values.len())
+                            for peer_index in 0u64..peer_count {
+                                match peer_from(peer_values.get(peer_index).clone()) {
+                                    .Some(peer) => out.push(peer),
+                                    .None => (),
+                                }
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+            }
+        },
+        _ => (),
+    }
+    out
+}
+
+fn peer_from(value: std.json.Value) -> Option<Peer> {
+    match value {
+        .Object { keys, values } => {
+            let host_name: str = ""
+            let dns_name: str = ""
+            let online: bool = false
+            let ips: Vec<str> = Vec.new()
+            let count = std.num.min<u64>(keys.len(), values.len())
+            for index in 0u64..count {
+                let key = keys.get(index)
+                if key == "HostName" {
+                    match values.get(index) {
+                        .Str { value } => host_name = value.clone(),
+                        _ => (),
+                    }
+                } else if key == "DNSName" {
+                    match values.get(index) {
+                        .Str { value } => dns_name = value.clone(),
+                        _ => (),
+                    }
+                } else if key == "Online" {
+                    match values.get(index) {
+                        .Bool { value } => online = value,
+                        _ => (),
+                    }
+                } else if key == "TailscaleIPs" {
+                    match values.get(index) {
+                        .List { items } => {
+                            for item_index in 0u64..items.len() {
+                                match items.get(item_index) {
+                                    .Str { value } => ips.push(value.clone()),
+                                    _ => (),
+                                }
+                            }
+                        },
+                        _ => (),
+                    }
+                }
+            }
+            .Some(Peer { host_name, dns_name, ips, online })
+        },
+        _ => .None,
+    }
+}

@@ -1,0 +1,85 @@
+namespace rterm.place
+
+test "hostname is the route in use not the endpoint" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Random.Fixed } {
+        let place = Place.new("ada", "shellhub", rterm.Backend.Herdr, .None)
+        let routes: Vec<rterm.route.Route> = Vec.new()
+        routes.push(rterm.route.Route.direct("shellhub"))
+        routes.push(rterm.route.Route {
+            kind: rterm.route.RouteKind.Mdns,
+            host: "riverwood.local",
+            port: .None,
+            last: true,
+        })
+        place.routes = routes
+        assert place.hostname() == "riverwood.local"
+        assert place.display_label() == "ada@riverwood.local:herdr"
+    }
+}
+
+test "hostname falls back to endpoint and label replaces only hostname" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Random.Fixed } {
+        let place = Place.new("ada", "riverwood", rterm.Backend.Tmux, .Some("dev"))
+        assert place.hostname() == "riverwood"
+        assert place.display_label() == "ada@riverwood:tmux(dev)"
+        place.label = .Some("work")
+        assert place.display_label() == "ada@work:tmux(dev)"
+        assert place.switch_key() == "ada@riverwood:tmux(dev)"
+    }
+}
+
+test "local hosts are local not ssh" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Random.Fixed } {
+        for host in ["localhost", "127.0.0.1", "127.0.1.1", "::1", "[::1]"] {
+            let place = Place.new("ada", host, rterm.Backend.Herdr, .None)
+            assert place.is_local()
+            assert place.display_label() == "ada@localhost:herdr"
+        }
+        let remote = Place.new("ada", "riverwood", rterm.Backend.Herdr, .None)
+        assert !remote.is_local()
+    }
+}
+
+test "shellhub address keeps its at and login" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Random.Fixed } {
+        let place = Place.new("lucasew", "lucao.whiterun@cloud.shellhub.io", rterm.Backend.Herdr, .None)
+        assert place.hostname() == "lucao.whiterun@cloud.shellhub.io"
+        assert place.display_label() == "lucasew@lucao.whiterun@cloud.shellhub.io:herdr"
+        let key = place.switch_key()
+        assert key == "lucasew@lucao.whiterun@cloud.shellhub.io:herdr"
+        let parsed = match parse_switch_key(key) {
+            .Some(value) => value,
+            .None => { assert false; return },
+        }
+        assert parsed.user == "lucasew"
+        assert parsed.endpoint_host() == "lucao.whiterun@cloud.shellhub.io"
+    }
+}
+
+test "parse switch key supports backends and rejects empty session" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Random.Fixed } {
+        let parsed = match parse_switch_key("ada@riverwood:tmux(dev)") {
+            .Some(value) => value,
+            .None => { assert false; return },
+        }
+        assert parsed.backend == rterm.Backend.Tmux
+        assert parsed.session == .Some("dev")
+        let alias = Place.new("ada", "localhost", rterm.Backend.Herdr, .None)
+        match parse_switch_key("ada@localhost:herdr") {
+            .Some(value) => assert value.is_local(),
+            .None => assert false,
+        }
+        assert parse_switch_key("ada@riverwood:tmux") == .None
+        assert parse_switch_key("") == .None
+        assert parse_switch_key("   ") == .None
+        assert alias.is_local()
+    }
+}
+
+test "file name uses zero padded index and sanitized switch key" {
+    provide { std.sys.Env.Fixed(std.sys.EnvMap.empty()), std.sys.Random.Fixed } {
+        let place = Place.new("ada", "riverwood", rterm.Backend.Tmux, .Some("dev"))
+        assert file_name(0u64, place) == "00-ada@riverwood-tmux(dev).rterm-place"
+        assert file_name(12u64, place) == "12-ada@riverwood-tmux(dev).rterm-place"
+    }
+}

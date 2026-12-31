@@ -1,0 +1,237 @@
+/// On-disk catalog: one place file per tab under a directory, plus the legacy single file.
+namespace rterm.catalog
+
+@derive(Eq, Show)
+pub struct CatalogIo {
+    pub directory: str,
+    priv legacy: str,
+    priv snapshot: str,
+    priv watching: bool,
+}
+
+@derive(Eq, Show)
+pub struct LoadError {
+    pub message: str,
+}
+
+pub fn CatalogIo.system() -> CatalogIo needs { std.sys.Env } {
+    CatalogIo {
+        directory: rterm.paths.places_directory(),
+        legacy: rterm.paths.legacy_places_file(),
+        snapshot: "",
+        watching: false,
+    }
+}
+
+/// `file` is the legacy toml. Place files live in a sibling `places/` directory.
+pub fn CatalogIo.from_legacy_file(file: str) -> CatalogIo {
+    let parent = rterm.paths.parent(file) ?? "."
+    CatalogIo {
+        directory: rterm.paths.join(parent, "places"),
+        legacy: file.clone(),
+        snapshot: "",
+        watching: false,
+    }
+}
+
+pub fn CatalogIo.with_parts(directory: str, legacy: str) -> CatalogIo {
+    CatalogIo {
+        directory: directory.clone(),
+        legacy: legacy.clone(),
+        snapshot: "",
+        watching: false,
+    }
+}
+
+/// Parent of the catalog directory, not Application Support.
+/// Cold-start URLs and the running app share this path.
+pub fn CatalogIo.pending_place_file(catalog: CatalogIo) -> str {
+    let parent = rterm.paths.parent(catalog.directory) ?? "."
+    rterm.paths.join(parent, "pending-place")
+}
+
+pub fn CatalogIo.prepare(catalog: CatalogIo) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(catalog.directory)?
+}
+
+pub fn CatalogIo.file_exists(catalog: CatalogIo) -> bool needs { std.sys.Fs } {
+    let files = place_files(catalog)
+    if files.len() > 0u64 {
+        return true
+    }
+    let legacy_exists = std.sys.Fs.exists(catalog.legacy) ?? false
+    legacy_exists
+}
+
+pub fn CatalogIo.load(catalog: CatalogIo) -> rterm.codec.CatalogDocument needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} fails { LoadError } {
+    match try prepare(catalog) {
+        .Ok(()) => (),
+        .Err(err) => fail LoadError { message: std.text.show(err) },
+    }
+    let files = place_files(catalog)
+    if files.len() == 0u64 && (std.sys.Fs.exists(catalog.legacy) ?? false) {
+        // v1 is read into the same model in memory. Leave the file alone:
+        // rewriting or deleting it needs an explicit migration.
+        let text: str = try { std.sys.Fs.read_text(catalog.legacy)? } catch {
+            std.sys.IoError { .. } => fail LoadError { message: "could not read catalog" },
+            std.Malformed { .. } => fail LoadError { message: "catalog is not UTF-8" },
+        }
+        let document: Result<rterm.codec.CatalogDocument, rterm.codec.CatalogError> = try rterm.codec.decode(text)
+        match document {
+            .Ok(doc) => return doc,
+            .Err(err) => fail LoadError { message: rterm.codec.CatalogError.message(err) },
+        }
+    }
+    let places: Vec<rterm.place.Place> = Vec.new()
+    for file in files {
+        let text: str = try { std.sys.Fs.read_text(file)? } catch {
+            std.sys.IoError { .. } => fail LoadError { message: "could not read place file" },
+            std.Malformed { .. } => fail LoadError { message: "place file is not UTF-8" },
+        }
+        let place: Result<rterm.place.Place, rterm.codec.CatalogError> = try rterm.codec.decode_place_file(text)
+        match place {
+            .Ok(value) => places.push(value),
+            .Err(err) => fail LoadError { message: rterm.codec.CatalogError.message(err) },
+        }
+    }
+    rterm.codec.CatalogDocument {
+        version: rterm.codec.CURRENT_VERSION,
+        places,
+    }
+}
+
+pub fn CatalogIo.save(mut catalog: CatalogIo, document: rterm.codec.CatalogDocument) -> () needs {
+    std.sys.Fs,
+    std.sys.Env,
+} fails { LoadError } {
+    match try prepare(catalog) {
+        .Ok(()) => (),
+        .Err(err) => fail LoadError { message: std.text.show(err) },
+    }
+    let written: Vec<str> = Vec.new()
+    for index in 0u64..document.places.len() {
+        let place = document.places[index]
+        let name = rterm.place.file_name(index, place)
+        let path = rterm.paths.join(catalog.directory, name)
+        let text = rterm.codec.encode_place_file(place)
+        match try atomic_write(path, text) {
+            .Ok(()) => (),
+            .Err(err) => fail LoadError { message: std.text.show(err) },
+        }
+        written.push(name)
+    }
+    for file in place_files(catalog) {
+        let name = rterm.paths.file_name(file) ?? ""
+        if !written.contains(name) {
+            let _ = try { std.sys.Fs.remove(file)? }
+        }
+    }
+    catalog.snapshot = compute_snapshot(catalog)
+    catalog.watching = true
+    ()
+}
+
+pub fn CatalogIo.start_watching(mut catalog: CatalogIo) -> () needs { std.sys.Fs } fails { LoadError } {
+    match try prepare(catalog) {
+        .Ok(()) => (),
+        .Err(err) => fail LoadError { message: std.text.show(err) },
+    }
+    catalog.snapshot = compute_snapshot(catalog)
+    catalog.watching = true
+    ()
+}
+
+/// True when the directory snapshot changed since the last poll.
+pub fn CatalogIo.poll_changes(mut catalog: CatalogIo) -> bool needs { std.sys.Fs } {
+    let current = compute_snapshot(catalog)
+    if !catalog.watching {
+        catalog.snapshot = current
+        catalog.watching = true
+        return false
+    }
+    if current != catalog.snapshot {
+        catalog.snapshot = current
+        return true
+    }
+    false
+}
+
+fn place_files(catalog: CatalogIo) -> Vec<str> needs { std.sys.Fs } {
+    let files: Vec<str> = Vec.new()
+    let listing: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(catalog.directory)
+    let entries = match listing {
+        .Ok(value) => value,
+        .Err(_) => return files,
+    }
+    for entry in entries {
+        let name = entry.name
+        if name.starts_with(".") {
+            continue
+        }
+        if !name.ends_with(".rterm-place") {
+            continue
+        }
+        files.push(rterm.paths.join(catalog.directory, name))
+    }
+    files.sort()
+    files
+}
+
+fn compute_snapshot(catalog: CatalogIo) -> str needs { std.sys.Fs } {
+    let out: str = ""
+    let listing: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(catalog.directory)
+    let entries = match listing {
+        .Ok(value) => value,
+        .Err(_) => return out,
+    }
+    for entry in entries {
+        let name = entry.name
+        if name.starts_with(".") {
+            continue
+        }
+        out.push(name)
+        let path = rterm.paths.join(catalog.directory, name)
+        let metadata: Result<std.sys.Stat, std.sys.IoError> = try std.sys.Fs.stat(path)
+        match metadata {
+            .Ok(stat) => {
+                out.push("|")
+                out.push("${stat.len}")
+                out.push("|")
+                out.push("${stat.modified.ns}")
+                out.push(";")
+            },
+            .Err(_) => out.push("|?;"),
+        }
+    }
+    out
+}
+
+pub fn write_pending(key: str, to: str) needs { std.sys.Fs } {
+    match rterm.paths.parent(to) {
+        .Some(parent) => {
+            let _ = try { std.sys.Fs.make_dir_all(parent)? }
+        },
+        .None => (),
+    }
+    let _ = try { std.sys.write_text(to, key)? }
+}
+
+pub fn take_pending(from: str) -> Option<str> needs { std.sys.Fs } {
+    let raw: str = try { std.sys.Fs.read_text(from)? } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    let _ = try { std.sys.Fs.remove(from)? }
+    let key = std.text.trim(raw).clone()
+    if key.is_empty() { .None } else { .Some(key) }
+}
+
+fn atomic_write(path: str, text: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp: str = "$path.tmp"
+    std.sys.write_text(tmp, text)?
+    std.sys.Fs.rename(tmp, path)?
+}

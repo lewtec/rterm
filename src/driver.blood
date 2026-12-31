@@ -1,0 +1,242 @@
+/// Builds the local shell / ssh launch command lines for attaching to a place.
+namespace rterm.driver
+
+pub const SSH_EXECUTABLE: str = "/usr/bin/ssh"
+pub const SERVER_ALIVE_INTERVAL: u32 = 5u32
+pub const SERVER_ALIVE_COUNT_MAX: u32 = 2u32
+
+/// Resolve the herdr binary that owns the live server socket, then fall back to PATH.
+pub const HERDR_ATTACH_SCRIPT: str = r#"sock="${HOME}/.config/herdr/herdr.sock"
+if command -v herdr >/dev/null 2>&1; then
+  js=$(herdr status server --json 2>/dev/null) || true
+  parsed=$(printf %s "$js" | sed -n 's/.*"socket":"\([^"]*\)".*/\1/p')
+  if [ -n "$parsed" ]; then sock=$parsed; fi
+fi
+pid=
+if [ -S "$sock" ] && command -v lsof >/dev/null 2>&1; then
+  pid=$(lsof -t -- "$sock" 2>/dev/null | head -n 1)
+fi
+if [ -z "$pid" ] && command -v pgrep >/dev/null 2>&1; then
+  pid=$(pgrep -f "herdr server" 2>/dev/null | head -n 1)
+fi
+if [ -n "$pid" ] && [ -r "/proc/${pid}/exe" ]; then
+  exe=$(readlink -f "/proc/${pid}/exe" 2>/dev/null || readlink "/proc/${pid}/exe")
+  if [ -x "$exe" ]; then exec "$exe"; fi
+fi
+if [ -n "$pid" ]; then
+  exe=$(ps -p "$pid" -o args= 2>/dev/null | awk "{print \$1}")
+  if [ -x "$exe" ]; then exec "$exe"; fi
+fi
+exec herdr"#
+
+@derive(Eq, Show)
+pub struct Launch {
+    pub executable: str,
+    pub arguments: Vec<str>,
+    pub current_directory: Option<str>,
+}
+
+pub fn local_shell() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("SHELL") {
+        .Some(value) => value,
+        .None => "/bin/zsh",
+    }
+}
+
+/// Tests compare against `/usr/bin/ssh`. The GUI uses `ssh_program` when that path is absent.
+pub fn ssh_program() -> str needs { std.sys.Fs } {
+    let present: bool = std.sys.Fs.exists(SSH_EXECUTABLE) ?? false
+    if present { SSH_EXECUTABLE } else { "ssh" }
+}
+
+pub fn verbose_log_path(place_id: std.Uuid, generation: u32) -> str needs { std.sys.Env } {
+    rterm.paths.verbose_log_path(rterm.uuid_upper(place_id), generation)
+}
+
+pub fn launch(
+    place: rterm.place.Place,
+    route: Option<rterm.route.Route>,
+    verbose_log: Option<str>,
+) -> Launch needs { std.sys.Env, std.sys.Fs } {
+    if place.is_local() {
+        let args: Vec<str> = Vec.new()
+        args.push("-lc")
+        args.push(remote_command(place))
+        return Launch {
+            executable: local_shell(),
+            arguments: args,
+            current_directory: .Some(rterm.paths.home_dir()),
+        }
+    }
+    prepare_control_socket_directory()
+    Launch {
+        executable: SSH_EXECUTABLE,
+        arguments: ssh_arguments(place, route, verbose_log),
+        current_directory: .None,
+    }
+}
+
+/// The node alias keeps every route of one place pinned to one known_hosts
+/// entry, independent of the route used for this attach.
+pub fn host_key_alias(place: rterm.place.Place) -> str {
+    let out: str = "rterm-"
+    out.push(rterm.uuid_upper(place.id))
+    out
+}
+
+pub fn known_hosts_path(place: rterm.place.Place) -> str needs { std.sys.Env } {
+    let name: str = "hostkeys-"
+    name.push(rterm.uuid_upper(place.id))
+    rterm.paths.join(rterm.paths.caches_directory(), name)
+}
+
+/// Point ssh at this route's address. When the route is the place's own
+/// endpoint, the destination already names it and forcing `HostName` would
+/// defeat an SSH config alias (`Host shellhub` / `HostName cloud.shellhub.io`).
+pub fn route_options(place: rterm.place.Place, route: rterm.route.Route) -> Vec<str> {
+    let options: Vec<str> = Vec.new()
+    let endpoint = place.endpoint_host()
+    if std.text.ascii_lower_str(route.host) != std.text.ascii_lower_str(endpoint) {
+        options.push("-o")
+        options.push("HostName=${route.host}")
+    }
+    match route.port {
+        .Some(port) => if port != 22u16 {
+            options.push("-p")
+            options.push("$port")
+        },
+        .None => (),
+    }
+    options
+}
+
+pub fn identity_options(place: rterm.place.Place) -> Vec<str> needs { std.sys.Env } {
+    let options: Vec<str> = Vec.new()
+    options.push("-o")
+    options.push("HostKeyAlias=${host_key_alias(place)}")
+    options.push("-o")
+    options.push("UserKnownHostsFile=${known_hosts_path(place)}")
+    options.push("-o")
+    options.push("StrictHostKeyChecking=yes")
+    options
+}
+
+pub fn control_path(place: rterm.place.Place) -> str needs { std.sys.Env } {
+    let name: str = "cm-"
+    name.push(rterm.uuid_upper(place.id))
+    rterm.paths.join(rterm.paths.caches_directory(), name)
+}
+
+pub fn control_master_options(place: rterm.place.Place) -> Vec<str> needs { std.sys.Env } {
+    let options: Vec<str> = Vec.new()
+    options.push("-o")
+    options.push("ControlMaster=auto")
+    options.push("-o")
+    options.push("ControlPath=${control_path(place)}")
+    options.push("-o")
+    options.push("ControlPersist=no")
+    options
+}
+
+pub fn upload_arguments(
+    place: rterm.place.Place,
+    route: Option<rterm.route.Route>,
+    remote_path: str,
+) -> Vec<str> needs { std.sys.Env } {
+    let arguments: Vec<str> = Vec.new()
+    arguments.push("-o")
+    arguments.push("BatchMode=yes")
+    arguments.push("-o")
+    arguments.push("ControlPath=${control_path(place)}")
+    match route {
+        .Some(r) => {
+            for option in identity_options(place) {
+                arguments.push(option.clone())
+            }
+            for option in route_options(place, r) {
+                arguments.push(option.clone())
+            }
+        },
+        .None => (),
+    }
+    arguments.push(ssh_target(place))
+    arguments.push("cat > ${shell_single_quote(remote_path)}")
+    arguments
+}
+
+pub fn prepare_control_socket_directory() needs { std.sys.Fs, std.sys.Env } {
+    let _ = try { std.sys.Fs.make_dir_all(rterm.paths.caches_directory())? }
+}
+
+pub fn ssh_target(place: rterm.place.Place) -> str {
+    let endpoint = place.endpoint_host()
+    if place.user.is_empty() {
+        endpoint
+    } else {
+        let out: str = place.user.clone()
+        out.push("@")
+        out.push(endpoint)
+        out
+    }
+}
+
+pub fn remote_command(place: rterm.place.Place) -> str {
+    match place.backend {
+        rterm.Backend.Herdr => HERDR_ATTACH_SCRIPT,
+        rterm.Backend.Tmux => {
+            let session = place.session ?? ""
+            "tmux new-session -A -s ${shell_single_quote(session)}"
+        },
+        rterm.Backend.Screen => {
+            let session = place.session ?? ""
+            "screen -d -R ${shell_single_quote(session)}"
+        },
+    }
+}
+
+pub fn ssh_arguments(
+    place: rterm.place.Place,
+    route: Option<rterm.route.Route>,
+    verbose_log: Option<str>,
+) -> Vec<str> needs { std.sys.Env } {
+    let wrapped: str = "exec \"$$SHELL\" -lc ${shell_single_quote(remote_command(place))}"
+    let arguments: Vec<str> = Vec.new()
+    arguments.push("-t")
+    match verbose_log {
+        .Some(path) => {
+            arguments.push("-v")
+            arguments.push("-E")
+            arguments.push(path.clone())
+        },
+        .None => (),
+    }
+    arguments.push("-o")
+    arguments.push("ServerAliveInterval=5")
+    arguments.push("-o")
+    arguments.push("ServerAliveCountMax=2")
+    for option in control_master_options(place) {
+        arguments.push(option.clone())
+    }
+    match route {
+        .Some(r) => {
+            for option in identity_options(place) {
+                arguments.push(option.clone())
+            }
+            for option in route_options(place, r) {
+                arguments.push(option.clone())
+            }
+        },
+        .None => (),
+    }
+    arguments.push(ssh_target(place))
+    arguments.push(wrapped)
+    arguments
+}
+
+pub fn shell_single_quote(value: str) -> str {
+    let escaped = std.text.replace(value, "'", "'\\''")
+    let out: str = "'"
+    out.push(escaped)
+    out.push("'")
+    out
+}

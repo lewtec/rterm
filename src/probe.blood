@@ -1,0 +1,536 @@
+/// Route probing, host key verification, and discovery.
+namespace rterm.probe
+
+/// How long one route may take before the assistant moves on.
+pub const PROBE_TIMEOUT_NS: u64 = 4_000_000_000u64
+const KEYGEN_TIMEOUT_NS: u64 = 2_000_000_000u64
+const CONNECT_TIMEOUT_SECONDS: u64 = 2u64
+
+@derive(Eq, Show)
+pub struct Key {
+    pub kind: str,
+    pub fingerprint: str,
+}
+
+@derive(Eq, Show)
+pub struct Probe {
+    pub keys: Vec<Key>,
+    /// known_hosts content written by the probe, keyed by the node alias.
+    pub known_hosts: str,
+}
+
+@derive(Eq, Show)
+pub struct Attempt {
+    pub route: rterm.route.Route,
+    pub reason: str,
+}
+
+@derive(Eq, Show)
+pub struct ProbeFailure {
+    pub message: str,
+}
+
+@derive(Eq, Show)
+pub enum ChooseError {
+    NoRoute { host: str, attempts: Vec<Attempt> },
+    HostKeyChanged { host: str, expected: str, found: Vec<Attempt> },
+}
+
+pub fn ChooseError.message(err: ChooseError) -> str {
+    match err {
+        .NoRoute { host, attempts } => {
+            let out: str = "no route to $host"
+            let shown = if attempts.len() > 4u64 { 4u64 } else { attempts.len() }
+            for index in 0u64..shown {
+                let attempt = attempts[index]
+                out.push(if index == 0u64 { ": " } else { "; " })
+                out.push(rterm.route.Route.display(attempt.route))
+                out.push(" (")
+                out.push(attempt.reason)
+                out.push(")")
+            }
+            out
+        },
+        .HostKeyChanged { host, expected, found } => {
+            let out: str = "$host presented a different host key (pinned $expected)"
+            let shown = if found.len() > 4u64 { 4u64 } else { found.len() }
+            for index in 0u64..shown {
+                let attempt = found[index]
+                out.push(if index == 0u64 { ": " } else { "; " })
+                out.push(rterm.route.Route.display(attempt.route))
+                out.push(" (")
+                out.push(attempt.reason)
+                out.push(")")
+            }
+            out
+        },
+    }
+}
+
+@derive(Eq, Show)
+pub struct Choice {
+    pub route: rterm.route.Route,
+    /// Set when the place had no pin and the probe taught one.
+    pub learned: Option<str>,
+    pub known_hosts: str,
+}
+
+pub service Prober {
+    fn probe(place: rterm.place.Place, route: rterm.route.Route) -> Probe fails { ProbeFailure };
+}
+
+/// Probe with the same `ssh` binary and the same `~/.ssh/config` path that the
+/// attach will use. Host key exchange happens before auth, so a route counts as
+/// reachable even when the server refuses the `none` method.
+pub layer Prober.Ssh: Prober needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} {
+    fn probe(
+        place: rterm.place.Place,
+        route: rterm.route.Route,
+    ) -> Probe fails { ProbeFailure } {
+        let known_hosts = probe_path()
+        let arguments = probe_arguments(place, route, known_hosts)
+        let program = rterm.driver.ssh_program()
+        let output = match rterm.proc.run_bounded(program, arguments, PROBE_TIMEOUT_NS) {
+            .Some(value) => value,
+            .None => fail ProbeFailure { message: "timed out" },
+        }
+        let keys: Vec<Key> = match fingerprints(known_hosts) {
+            .Some(value) => value,
+            .None => Vec.new(),
+        }
+        let content: str = std.sys.Fs.read_text(known_hosts) ?? ""
+        let _ = try { std.sys.Fs.remove(known_hosts)? }
+        if keys.len() == 0u64 {
+            fail ProbeFailure { message: classify(output) }
+        }
+        Probe { keys, known_hosts: content }
+    }
+}
+
+pub fn choose(place: rterm.place.Place) -> Choice needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} fails { ChooseError } {
+    provide { Prober.Ssh } {
+        choose_with(place)?
+    }
+}
+
+/// Attach path: try the route that worked last and nothing else. When the catalog
+/// has no memory yet, fall back to discovery so old places still connect.
+pub fn choose_preferred(place: rterm.place.Place) -> Choice needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} fails { ChooseError } {
+    provide { Prober.Ssh } {
+        choose_preferred_with(place)?
+    }
+}
+
+pub fn choose_preferred_with(place: rterm.place.Place) -> Choice needs {
+    Prober,
+    std.sys.Env,
+    std.sys.Process,
+} fails { ChooseError } {
+    match rterm.route.last_route(place) {
+        .Some(route) => choose_route_with(place, route)?,
+        .None => choose_with(place)?,
+    }
+}
+
+/// Probe exactly one route, the one the user picked from the route list.
+pub fn choose_route(
+    place: rterm.place.Place,
+    route: rterm.route.Route,
+) -> Choice needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} fails { ChooseError } {
+    provide { Prober.Ssh } {
+        choose_route_with(place, route)?
+    }
+}
+
+/// What one probed route says about the place's pin.
+enum Verdict {
+    Accepted(Choice),
+    Mismatch(Attempt),
+}
+
+fn verify_probe(
+    route: rterm.route.Route,
+    probe: Probe,
+    pin: Option<str>,
+) -> Verdict {
+    let found = preferred(probe.keys.clone()) ?? ""
+    match pin {
+        .Some(expected) => {
+            let matches: bool = for key in probe.keys {
+                if key.fingerprint == expected {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !matches {
+                Verdict.Mismatch(Attempt { route: route.clone(), reason: found })
+            } else {
+                Verdict.Accepted(Choice {
+                    route: route.clone(),
+                    learned: .None,
+                    known_hosts: probe.known_hosts.clone(),
+                })
+            }
+        },
+        .None => Verdict.Accepted(Choice {
+            route: route.clone(),
+            learned: .Some(found),
+            known_hosts: probe.known_hosts.clone(),
+        }),
+    }
+}
+
+fn choose_route_with(
+    place: rterm.place.Place,
+    route: rterm.route.Route,
+) -> Choice needs {
+    Prober,
+    std.sys.Env,
+    std.sys.Process,
+} fails { ChooseError } {
+    let pin = pin_of(place)
+    let host = rterm.driver.ssh_target(place)
+    let result: Result<Probe, ProbeFailure> = try Prober.probe(place, route.clone())
+    match result {
+        .Err(err) => {
+            let attempts: Vec<Attempt> = Vec.new()
+            attempts.push(Attempt { route: route.clone(), reason: err.message })
+            fail ChooseError.NoRoute { host, attempts }
+        },
+        .Ok(probe) => {
+            if probe.keys.len() == 0u64 {
+                let attempts: Vec<Attempt> = Vec.new()
+                attempts.push(Attempt { route: route.clone(), reason: "no host key" })
+                fail ChooseError.NoRoute { host, attempts }
+            }
+            match verify_probe(route, probe, pin) {
+                .Accepted(choice) => choice,
+                .Mismatch(attempt) => {
+                    let expected = pin ?? ""
+                    let found: Vec<Attempt> = Vec.new()
+                    found.push(attempt)
+                    fail ChooseError.HostKeyChanged { host, expected, found }
+                },
+            }
+        },
+    }
+}
+
+pub fn choose_with(place: rterm.place.Place) -> Choice needs {
+    Prober,
+    std.sys.Env,
+    std.sys.Process,
+} fails { ChooseError } {
+    let pin = pin_of(place)
+    let attempts: Vec<Attempt> = Vec.new()
+    let mismatches: Vec<Attempt> = Vec.new()
+    for route_view in rterm.route.candidates(place) {
+        let route = route_view.clone()
+        let result: Result<Probe, ProbeFailure> = try Prober.probe(place, route.clone())
+        match result {
+            .Err(err) => attempts.push(Attempt { route, reason: err.message }),
+            .Ok(probe) => {
+                if probe.keys.len() == 0u64 {
+                    attempts.push(Attempt { route, reason: "no host key" })
+                } else {
+                    match verify_probe(route, probe, pin) {
+                        .Accepted(choice) => return choice,
+                        .Mismatch(attempt) => mismatches.push(attempt),
+                    }
+                }
+            },
+        }
+    }
+    let host = rterm.driver.ssh_target(place)
+    if mismatches.len() > 0u64 {
+        let expected = pin ?? ""
+        fail ChooseError.HostKeyChanged { host, expected, found: mismatches }
+    } else {
+        fail ChooseError.NoRoute { host, attempts }
+    }
+}
+
+pub fn pin_of(place: rterm.place.Place) -> Option<str> {
+    match place.fingerprint {
+        .Some(value) => {
+            let trimmed = std.text.trim(value).clone()
+            if trimmed.is_empty() { .None } else { .Some(trimmed) }
+        },
+        .None => .None,
+    }
+}
+
+/// First attach uses the probe output as its trusted known_hosts. `ssh` then
+/// runs with `StrictHostKeyChecking=yes` for that file, so a route that changes
+/// identity between probe and attach still fails.
+pub fn install_known_hosts(
+    place: rterm.place.Place,
+    choice: Choice,
+) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let path = rterm.driver.known_hosts_path(place)
+    match rterm.paths.parent(path) {
+        .Some(dir) => std.sys.Fs.make_dir_all(dir)?,
+        .None => (),
+    }
+    let tmp: str = "$path.tmp"
+    std.sys.write_text(tmp, choice.known_hosts)?
+    std.sys.Fs.rename(tmp, path)?
+    path
+}
+
+pub fn probe_arguments(
+    place: rterm.place.Place,
+    route: rterm.route.Route,
+    known_hosts: str,
+) -> Vec<str> {
+    let alias = rterm.driver.host_key_alias(place)
+    let arguments: Vec<str> = Vec.new()
+    arguments.push("-o")
+    arguments.push("BatchMode=yes")
+    arguments.push("-o")
+    arguments.push("ConnectTimeout=$CONNECT_TIMEOUT_SECONDS")
+    arguments.push("-o")
+    arguments.push("ConnectionAttempts=1")
+    arguments.push("-o")
+    arguments.push("PreferredAuthentications=none")
+    arguments.push("-o")
+    arguments.push("StrictHostKeyChecking=accept-new")
+    arguments.push("-o")
+    arguments.push("GlobalKnownHostsFile=/dev/null")
+    arguments.push("-o")
+    arguments.push("UserKnownHostsFile=$known_hosts")
+    arguments.push("-o")
+    arguments.push("HostKeyAlias=$alias")
+    for option in rterm.driver.route_options(place, route) {
+        arguments.push(option.clone())
+    }
+    arguments.push(rterm.driver.ssh_target(place))
+    arguments.push("true")
+    arguments
+}
+
+/// Discover every route and report each result. The first verified route pins
+/// the fingerprint for the rest of the run, so a second machine that answers to
+/// the same name is reported instead of merged.
+pub fn discover_with(place: rterm.place.Place) -> Vec<Discovered> needs {
+    Prober,
+    std.sys.Env,
+    std.sys.Process,
+} {
+    let out: Vec<Discovered> = Vec.new()
+    let pin = pin_of(place)
+    for route_view in rterm.route.candidates(place) {
+        let route = route_view.clone()
+        let result: Result<Probe, ProbeFailure> = try Prober.probe(place, route.clone())
+        match result {
+            .Err(err) => out.push(Discovered.Unreachable { route, reason: err.message }),
+            .Ok(probe) => {
+                if probe.keys.len() == 0u64 {
+                    out.push(Discovered.Unreachable { route, reason: "no host key" })
+                } else {
+                    let found = preferred(probe.keys.clone()) ?? ""
+                    match pin.clone() {
+                        .Some(expected) => {
+                            let matches: bool = for key in probe.keys {
+                                if key.fingerprint == expected {
+                                    break true
+                                }
+                            } else {
+                                false
+                            }
+                            if matches {
+                                out.push(Discovered.Verified {
+                                    route,
+                                    fingerprint: found,
+                                    learned: false,
+                                })
+                            } else {
+                                out.push(Discovered.HostKeyMismatch {
+                                    route,
+                                    expected: expected.clone(),
+                                    found,
+                                })
+                            }
+                        },
+                        .None => {
+                            pin = .Some(found.clone())
+                            out.push(Discovered.Verified {
+                                route,
+                                fingerprint: found,
+                                learned: true,
+                            })
+                        },
+                    }
+                }
+            },
+        }
+    }
+    out
+}
+
+pub fn discover(place: rterm.place.Place) -> Vec<Discovered> needs {
+    std.sys.Env,
+    std.sys.Fs,
+    std.sys.Process,
+    std.sys.Random,
+} {
+    provide { Prober.Ssh } {
+        discover_with(place)
+    }
+}
+
+@derive(Eq, Show)
+pub enum Discovered {
+    Verified {
+        route: rterm.route.Route,
+        fingerprint: str,
+        learned: bool,
+    },
+    HostKeyMismatch {
+        route: rterm.route.Route,
+        expected: str,
+        found: str,
+    },
+    Unreachable {
+        route: rterm.route.Route,
+        reason: str,
+    },
+}
+
+pub fn Discovered.route(found: Discovered) -> rterm.route.Route {
+    match found {
+        .Verified { route, .. } => route.clone(),
+        .HostKeyMismatch { route, .. } => route.clone(),
+        .Unreachable { route, .. } => route.clone(),
+    }
+}
+
+pub fn preferred(keys: Vec<Key>) -> Option<str> {
+    let best: Option<str> = .None
+    let best_rank: u8 = 4u8
+    for key in keys {
+        let rank: u8 = if key.kind.starts_with("ED25519") {
+            0u8
+        } else if key.kind.starts_with("ECDSA") {
+            1u8
+        } else if key.kind.starts_with("RSA") {
+            2u8
+        } else {
+            3u8
+        }
+        if rank < best_rank {
+            best = .Some(key.fingerprint.clone())
+            best_rank = rank
+        }
+    }
+    best
+}
+
+fn fingerprints(path: str) -> Option<Vec<Key>> needs { std.sys.Process } {
+    let args: Vec<str> = Vec.new()
+    args.push("-lf")
+    args.push(path.clone())
+    args.push("-E")
+    args.push("sha256")
+    let output = rterm.proc.run_bounded("ssh-keygen", args, KEYGEN_TIMEOUT_NS)?
+    if !rterm.proc.exit_success(output.status) {
+        return .None
+    }
+    .Some(parse_keygen(output.stdout))
+}
+
+pub fn parse_keygen(text: str) -> Vec<Key> {
+    let keys: Vec<Key> = Vec.new()
+    let lines = std.text.split(text, "\n")
+    for line in lines {
+        let trimmed = std.text.trim(line)
+        if trimmed.is_empty() {
+            continue
+        }
+        let fields: Vec<str> = std.text.split_whitespace(trimmed)
+        if fields.len() < 2u64 {
+            continue
+        }
+        let fingerprint = fields[1u64]
+        if !fingerprint.starts_with("SHA256:") {
+            continue
+        }
+        let kind: str = match try std.text.rsplit_once(trimmed, "(") {
+            .Ok(pair) => {
+                let tail = pair.after
+                if tail.ends_with(")") {
+                    tail[0u64..tail.len() - 1u64].clone()
+                } else {
+                    ""
+                }
+            },
+            .Err(_) => "",
+        }
+        keys.push(Key {
+            kind,
+            fingerprint: fingerprint.clone(),
+        })
+    }
+    keys
+}
+
+fn classify(output: std.sys.Output) -> str {
+    let text = output.stderr
+    let last: str = "no answer"
+    let lines = std.text.split(text, "\n")
+    for line in lines {
+        let trimmed = std.text.trim(line)
+        if !trimmed.is_empty() {
+            last = trimmed.clone()
+        }
+    }
+    let lower = std.text.ascii_lower_str(last)
+    if lower.contains("could not resolve hostname") {
+        "name not found"
+    } else if lower.contains("connection refused") {
+        "connection refused"
+    } else if lower.contains("timed out") || lower.contains("timeout") {
+        "timed out"
+    } else if lower.contains("no route to host") {
+        "no route"
+    } else if lower.contains("network is unreachable") {
+        "network unreachable"
+    } else if lower.contains("host key verification failed")
+        || lower.contains("identification has changed")
+    {
+        "host key changed"
+    } else if last.starts_with("ssh: ") {
+        last[5u64..].clone()
+    } else {
+        last.clone()
+    }
+}
+
+fn probe_path() -> str needs { std.sys.Env, std.sys.Random } {
+    let id = std.Uuid.v4() ?? std.Uuid.nil()
+    let name: str = "rterm-probe-"
+    name.push(std.Uuid.text(id))
+    name.push(".known_hosts")
+    rterm.paths.join(rterm.paths.temp_directory(), name)
+}

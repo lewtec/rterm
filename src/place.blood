@@ -1,0 +1,390 @@
+/// A catalog place: one way to reach a detachable session on a node.
+namespace rterm.place
+
+@derive(Eq, Show)
+pub struct Place {
+    pub id: std.Uuid,
+    pub user: str,
+    pub backend: rterm.Backend,
+    pub session: Option<str>,
+    pub label: Option<str>,
+    pub routes: Vec<rterm.route.Route>,
+    pub fingerprint: Option<str>,
+}
+
+pub fn normalize_host(host: str) -> str {
+    let value: str = std.text.trim(host)
+    if value.starts_with("[") && value.ends_with("]") && value.len() >= 2u64 {
+        let stripped = std.text.replace(value, "[", "")
+        let stripped2 = std.text.replace(stripped, "]", "")
+        std.text.ascii_lower_str(std.text.trim_matches(stripped2, "."))
+    } else {
+        std.text.ascii_lower_str(std.text.trim_matches(value, "."))
+    }
+}
+
+pub fn is_ipv4_loopback(value: str) -> bool {
+    let parts: Vec<str> = std.text.split(value, ".")
+    if parts.len() != 4u64 {
+        return false
+    }
+    if parts[0u64] != "127" {
+        return false
+    }
+    for index in 1u64..4u64 {
+        let part = parts[index]
+        if part.len() == 0u64 || part.len() > 3u64 {
+            return false
+        }
+        for j in 0u64..part.len() {
+            let byte = std.text.byte(part, j)
+            if byte < 48u8 || byte > 57u8 {
+                return false
+            }
+        }
+    }
+    true
+}
+
+fn hostnames() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = Vec.new()
+    let raw: str = std.sys.Env.hostname() ?? ""
+    let full: str = normalize_host(raw)
+    if full.len() > 0u64 && !is_loopback_normalized(full) {
+        out.push(full.clone())
+        let parts = std.text.split(full, ".")
+        if parts.len() > 0u64 && parts[0u64].len() > 0u64 {
+            let short = parts[0u64].clone()
+            if short != full {
+                out.push(short)
+            }
+        }
+    }
+    out
+}
+
+pub fn is_this_machine(host: str) -> bool needs { std.sys.Env } {
+    let value = normalize_host(host)
+    if value.len() == 0u64 {
+        return false
+    }
+    for name in hostnames() {
+        if name == value {
+            return true
+        }
+    }
+    false
+}
+
+pub fn is_loopback_normalized(value: str) -> bool {
+    if is_ipv4_loopback(value) {
+        return true
+    }
+    value.is_empty()
+        || value == "localhost"
+        || value == "localhost.localdomain"
+        || value == "0.0.0.0"
+        || value == "::1"
+        || value.ends_with(".localhost")
+}
+
+pub fn is_loopback_host(host: str) -> bool {
+    is_loopback_normalized(normalize_host(host))
+}
+
+pub fn is_local_host(host: str) -> bool needs { std.sys.Env } {
+    let trimmed = std.text.trim(host)
+    trimmed.is_empty() || is_loopback_host(trimmed) || is_this_machine(trimmed)
+}
+
+pub fn Place.new(
+    user: str,
+    host: str,
+    backend: rterm.Backend,
+    session: Option<str>,
+) -> Place needs { std.sys.Env, std.sys.Random } {
+    let trimmed = std.text.trim(host)
+    let routes: Vec<rterm.route.Route> = Vec.new()
+    if !is_local_host(trimmed) {
+        routes.push(rterm.route.Route.direct(trimmed))
+    }
+    let id = std.Uuid.v4() ?? std.Uuid.nil()
+    Place {
+        id,
+        user: user.clone(),
+        backend,
+        session: session.clone(),
+        label: .None,
+        routes,
+        fingerprint: .None,
+    }
+}
+
+pub fn Place.is_local(place: Place) -> bool {
+    place.routes.len() == 0u64
+}
+
+pub fn Place.endpoint(place: Place) -> Option<rterm.route.Route> {
+    if place.routes.len() == 0u64 {
+        .None
+    } else {
+        .Some(place.routes[0u64].clone())
+    }
+}
+
+pub fn Place.endpoint_host(place: Place) -> str {
+    if place.routes.len() == 0u64 {
+        ""
+    } else {
+        std.text.trim(place.routes[0u64].host)
+    }
+}
+
+fn in_use_route(place: Place) -> Option<rterm.route.Route> {
+    for route in place.routes {
+        if route.last {
+            return .Some(route.clone())
+        }
+    }
+    place.endpoint()
+}
+
+pub fn Place.is_pinned(place: Place) -> bool {
+    match place.fingerprint {
+        .Some(pin) => std.text.trim(pin).len() > 0u64,
+        .None => false,
+    }
+}
+
+pub fn Place.same_attachment(place: Place, other: Place) -> bool {
+    place.backend == other.backend && place.session == other.session
+}
+
+pub fn Place.login_key(place: Place) -> str needs { std.sys.Env } {
+    let trimmed = std.text.trim(place.user)
+    if trimmed.is_empty() {
+        rterm.paths.login_name()
+    } else {
+        trimmed
+    }
+}
+
+pub fn Place.switch_key(place: Place) -> str needs { std.sys.Env } {
+    let shown_host = if place.is_local() {
+        "localhost"
+    } else {
+        place.endpoint_host()
+    }
+    let shown_user = if place.user.is_empty() && place.is_local() {
+        rterm.paths.login_name()
+    } else {
+        place.user.clone()
+    }
+    let core: str = if shown_user.is_empty() {
+        shown_host.clone()
+    } else {
+        let out = std.text.with_capacity(shown_user.len() + shown_host.len() + 1u64)
+        out.push(shown_user)
+        out.push("@")
+        out.push(shown_host)
+        out
+    }
+    match place.backend {
+        rterm.Backend.Herdr => std.text.concat(core, ":herdr"),
+        rterm.Backend.Tmux => {
+            let session = place.session ?? ""
+            let head = std.text.concat(core, ":tmux(")
+            let tail = std.text.concat(session, ")")
+            std.text.concat(head, tail)
+        },
+        rterm.Backend.Screen => {
+            let session = place.session ?? ""
+            let head = std.text.concat(core, ":screen(")
+            let tail = std.text.concat(session, ")")
+            std.text.concat(head, tail)
+        },
+    }
+}
+
+pub fn Place.hostname(place: Place) -> str {
+    match place.label {
+        .Some(label) => {
+            let trimmed = std.text.trim(label)
+            if trimmed.len() > 0u64 {
+                return trimmed
+            }
+        },
+        .None => (),
+    }
+    if place.is_local() {
+        return "localhost"
+    }
+    match in_use_route(place) {
+        .Some(route) => std.text.trim_matches(std.text.trim(route.host), "."),
+        .None => "",
+    }
+}
+
+pub fn Place.display_label(place: Place) -> str needs { std.sys.Env } {
+    let name = place.hostname()
+    let core = std.text.concat(std.text.concat(place.login_key(), "@"), name)
+    match place.backend {
+        rterm.Backend.Herdr => std.text.concat(core, ":herdr"),
+        rterm.Backend.Tmux => {
+            let session = place.session ?? ""
+            std.text.concat(std.text.concat(core, ":tmux("), std.text.concat(session, ")"))
+        },
+        rterm.Backend.Screen => {
+            let session = place.session ?? ""
+            std.text.concat(std.text.concat(core, ":screen("), std.text.concat(session, ")"))
+        },
+    }
+}
+
+pub fn Place.endpoint_hosts(place: Place) -> Vec<str> {
+    let hosts: Vec<str> = Vec.new()
+    for route in place.routes {
+        let host = normalize_host(route.host)
+        if host.len() > 0u64 && !hosts.contains(host) {
+            hosts.push(host)
+        }
+    }
+    hosts
+}
+
+pub fn Place.points_at(place: Place, address: str) -> bool {
+    let normalized = normalize_host(address)
+    if normalized.len() == 0u64 {
+        return false
+    }
+    for host in place.endpoint_hosts() {
+        if host == normalized {
+            return true
+        }
+    }
+    false
+}
+
+pub fn Place.matches_switch_key(place: Place, key: str) -> bool needs { std.sys.Env } {
+    let needle = std.text.trim(key)
+    if needle.is_empty() {
+        return false
+    }
+    let key_text = place.switch_key()
+    let label = place.display_label()
+    if key_text == needle || label == needle {
+        return true
+    }
+    std.text.ascii_lower_str(key_text) == std.text.ascii_lower_str(needle)
+        || std.text.ascii_lower_str(label) == std.text.ascii_lower_str(needle)
+}
+
+pub struct BackendSuffix {
+    pub head: str,
+    pub backend: rterm.Backend,
+    pub session: Option<str>,
+}
+
+pub fn parse_backend_suffix(text: str) -> Option<BackendSuffix> {
+    let colon: u64 = match try std.text.rfind(text, ":") {
+        .Ok(value) => value,
+        .Err(_) => return .None,
+    }
+    let head = text[0u64..colon].clone()
+    let tail = text[colon + 1u64..text.len()].clone()
+    if tail == rterm.Backend.Herdr.as_str() {
+        return .Some(BackendSuffix {
+            head,
+            backend: rterm.Backend.Herdr,
+            session: .None,
+        })
+    }
+    for backend in [rterm.Backend.Tmux, rterm.Backend.Screen] {
+        let prefix = std.text.concat(backend.as_str(), "(")
+        if tail.starts_with(prefix) && tail.ends_with(")") && tail.len() > prefix.len() {
+            let inner = tail[prefix.len()..tail.len() - 1u64].clone()
+            return .Some(BackendSuffix {
+                head,
+                backend,
+                session: .Some(inner),
+            })
+        }
+        if tail == backend.as_str() {
+            return .Some(BackendSuffix {
+                head,
+                backend,
+                session: .None,
+            })
+        }
+    }
+    .None
+}
+
+pub fn parse_switch_key(key: str) -> Option<Place> needs { std.sys.Env, std.sys.Random } {
+    let text = std.text.trim(key)
+    if text.is_empty() {
+        return .None
+    }
+    let body: str = text.clone()
+    let backend: rterm.Backend = rterm.Backend.Herdr
+    let session: Option<str> = .None
+    match parse_backend_suffix(body) {
+        .Some(parsed) => {
+            body = parsed.head.clone()
+            backend = parsed.backend
+            session = parsed.session.clone()
+        },
+        .None => (),
+    }
+    if backend != rterm.Backend.Herdr {
+        let empty = match session {
+            .Some(value) => value.is_empty(),
+            .None => true,
+        }
+        if empty {
+            return .None
+        }
+    }
+    let user: str = ""
+    let host: str = body.clone()
+    match try std.text.split_once(body, "@") {
+        .Ok(pair) => {
+            user = std.text.trim(pair.before).clone()
+            host = std.text.trim(pair.after).clone()
+        },
+        .Err(_) => {
+            host = std.text.trim(body).clone()
+        },
+    }
+    let resolved_user = user.clone()
+    let resolved_host = host.clone()
+    if is_loopback_host(resolved_host) {
+        resolved_host = ""
+        if resolved_user.is_empty() {
+            resolved_user = rterm.paths.login_name()
+        }
+    } else if resolved_host.is_empty() {
+        return .None
+    }
+    let resolved_session: Option<str> = if backend == rterm.Backend.Herdr {
+        .None
+    } else {
+        session
+    }
+    .Some(Place.new(resolved_user, resolved_host, backend, resolved_session))
+}
+
+pub const FILE_EXTENSION: str = "rterm-place"
+
+pub fn file_name(index: u64, place: Place) -> str needs { std.sys.Env } {
+    let key = std.text.replace(std.text.replace(place.switch_key(), ":", "-"), "/", "-")
+    let out = std.text.with_capacity(32u64)
+    if index < 10u64 {
+        out.push("0")
+    }
+    out.push("$index")
+    out.push("-")
+    out.push(key)
+    out.push(".rterm-place")
+    out
+}

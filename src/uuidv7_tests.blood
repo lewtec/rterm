@@ -1,0 +1,16 @@
+namespace rterm
+
+test "default paste id is version 7" {
+    provide { std.sys.Random.Fixed } {
+        let id = generate_millis(1_700_000_000_000u64)
+        assert version_of(id) == 7u8
+        let text = std.Uuid.text(id)
+        assert text.len() == 36u64
+        assert std.text.byte(text, 14u64) == 55u8
+        let variant: u8 = std.text.byte(text, 19u64)
+        assert variant == 56u8 || variant == 57u8 || (variant >= 65u8 && variant <= 66u8) || (variant >= 97u8 && variant <= 98u8)
+        let upper = uuid_upper(id)
+        assert upper == std.text.ascii_upper_str(text)
+        assert std.Uuid.parse(text)? == id
+    }
+}

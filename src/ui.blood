@@ -1,0 +1,3676 @@
+/// Desktop UI for rterm: tab strip, terminal pane, place editor, session dialog and routes.
+namespace rterm.app
+
+/// Native window actions for the custom frameless title bar.
+pub extern service WindowChrome {
+    fn minimize(host: u64) -> u64 = "blood_ui_window_minimize"
+    fn zoom(host: u64) -> u64 = "blood_ui_window_zoom"
+    fn drag_begin(host: u64) -> u64 = "blood_ui_window_drag_begin"
+    fn drag_step(host: u64) -> u64 = "blood_ui_window_drag_step"
+    fn drag_end(host: u64) -> u64 = "blood_ui_window_drag_end"
+}
+
+/// UI loop pacing constants.
+pub const STREAMING_OUTPUT_WINDOW_NS: u64 = 300_000_000u64
+pub const STREAMING_FRAME_NS: u64 = 6_000_000u64
+pub const STREAMING_WAIT_MS: u64 = 2u64
+pub const IDLE_WAIT_MS: u64 = 16u64
+
+/// Session I/O bounds.
+pub const PTY_READ_CHUNKS: u64 = 8u64
+pub const PARKED_RX_LIMIT: u64 = 262_144u64
+pub const TX_CHUNK_BYTES: u64 = 65_536u64
+pub const TX_INFLIGHT_LIMIT: u64 = 262_144u64
+
+@derive(Copy, Eq)
+pub enum FrameState {
+    Clean,
+    Dirty,
+}
+
+@derive(Copy, Eq)
+pub enum PollMode {
+    Idle,
+    Streaming,
+}
+
+/// Coalesces terminal output into display-paced redraws while keeping the
+/// host wait short during active output. Pure and unit-tested.
+@derive(Copy)
+pub struct FramePacer {
+    state: FrameState,
+    mode: PollMode,
+    last_redraw_ns: u64,
+}
+
+pub fn FramePacer.idle() -> FramePacer {
+    FramePacer {
+        state: FrameState.Clean,
+        mode: PollMode.Idle,
+        last_redraw_ns: 0u64,
+    }
+}
+
+pub fn FramePacer.observe(
+    pacer: FramePacer,
+    changed: bool,
+    now_ns: u64,
+    last_output_ns: u64,
+) -> (FramePacer, bool, u64) {
+    let streaming = last_output_ns != 0u64
+        && now_ns >= last_output_ns
+        && now_ns - last_output_ns <= STREAMING_OUTPUT_WINDOW_NS
+    let mode = if streaming { PollMode.Streaming } else { PollMode.Idle }
+    let state = if changed { FrameState.Dirty } else { pacer.state }
+    let min_frame_ns = if streaming { STREAMING_FRAME_NS } else { 0u64 }
+    let due = (state is .Dirty)
+        && now_ns >= pacer.last_redraw_ns
+        && now_ns - pacer.last_redraw_ns >= min_frame_ns
+    let next = FramePacer {
+        state: if due { FrameState.Clean } else { state },
+        mode,
+        last_redraw_ns: if due { now_ns } else { pacer.last_redraw_ns },
+    }
+    let wait_ms = if streaming { STREAMING_WAIT_MS } else { IDLE_WAIT_MS }
+    (next, due, wait_ms)
+}
+
+@derive(Copy, Eq)
+enum ClipboardChord {
+    Copy,
+    Paste,
+}
+
+@derive(Copy, Eq, Show)
+pub enum KeyCode {
+    Char(u32),
+    Enter,
+    Tab,
+    Backspace,
+    Escape,
+    Space,
+    Insert,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    F(u8),
+}
+
+pub enum Msg {
+    Poll,
+    Select(u64),
+    AddPlace,
+    EditSelected,
+    DeleteSelected,
+    MoveSelected(i64),
+    Reconnect,
+    Sleep,
+    RevealCatalog,
+    ReloadCatalog,
+    ToggleRoutes,
+    UseRoute(u64),
+    CloseNotice,
+    OpenSettings,
+    CloseSettings,
+    OverlayBack,
+    WindowClose,
+    WindowMinimize,
+    WindowToggleZoom,
+    WindowDragStart,
+    WindowDragMove,
+    WindowDragEnd,
+    SettingsTab(u8),
+    SettingsEditPlace(u64),
+    SettingsDeletePlace(u64),
+    SettingsDragStart(u64),
+    SettingsDragMove { dy: f32, row_h: f32 },
+    SettingsDragEnd,
+    FontStep(i64),
+    FontReset,
+    FontFamily(str),
+    TabMenuOpen { index: u64, x: f32, y: f32 },
+    TabMenuClose,
+    TabMenuAction { index: u64, action: u8 },
+    PaneKey {
+        code: KeyCode,
+        shift: bool,
+        alt: bool,
+        ctrl: bool,
+        super_key: bool,
+        repeat: bool,
+    },
+    PaneText(str),
+    PaneFocus(bool),
+    PaneComposing { text: str, caret: u64 },
+    PanePointerMove { x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    PanePointerDown { button: u8, clicks: u32, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    PanePointerUp { button: u8, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    PaneWheel { dy: f32, dx: f32, precise: bool, x: f32, y: f32, shift: bool, alt: bool, ctrl: bool, super_key: bool },
+    FocusPane,
+    EditorUser(str),
+    EditorHost(str),
+    EditorSession(str),
+    EditorLabel(str),
+    EditorFingerprint(str),
+    EditorBackend(rterm.Backend),
+    EditorNewRouteHost(str),
+    EditorRouteKind,
+    EditorAddRoute,
+    EditorRemoveRoute(u64),
+    EditorSave,
+    EditorCancel,
+    NewSessionOpen,
+    NewSessionBackend(rterm.Backend),
+    NewSessionName(str),
+    NewSessionSave,
+    NewSessionCancel,
+}
+
+/// One screen in the modal navigation stack. The main terminal stays mounted
+/// underneath on the base layer; the stack's top entry renders as the overlay.
+@derive(Eq, Copy)
+pub enum Overlay {
+    Settings,
+    Routes,
+    NewSession,
+    Editor,
+    TabMenu { index: u64, x: f32, y: f32 },
+}
+
+pub struct LivePane {
+    pub place_id: std.Uuid,
+    pub generation: u32,
+    pub session: ui.terminal.LocalSession,
+    pub pane: ui.terminal.PaneState,
+    pub verbose_log: Option<str>,
+    pub log_seen: u64,
+    pub saw_output: bool,
+    pub tx_pending: std.bytes.Bytes,
+    pub tx_off: u64,
+    pub parked_rx: std.bytes.Bytes,
+}
+
+pub struct RtermUi {
+    pub store: rterm.store.AppStore,
+    pub live: Option<LivePane>,
+    pub parked: Vec<LivePane>,
+    pub rx: std.bytes.Bytes,
+    pub notice: Option<str>,
+    pub overlay_stack: Vec<Overlay>,
+    pub settings_tab: u8,
+    pub settings_drag_id: Option<std.Uuid>,
+    pub settings_drag_start: Option<u64>,
+    pub host: u64,
+    pub font_size_pt: f32,
+    pub font_family: str,
+    pub new_session_backend: rterm.Backend,
+    pub new_session_name: str,
+    pub new_route_host: str,
+    pub new_route_kind: rterm.route.RouteKind,
+    pub pending_width: f32,
+    pub pending_height: f32,
+    pub pending_resize: bool,
+    pub resize_preview_active: bool,
+    pub resize_deadline_ns: u64,
+    pub resize_committed_w: f32,
+    pub resize_committed_h: f32,
+    pub resize_committed_cols: u64,
+    pub resize_committed_rows: u64,
+    pub last_view_w: f32,
+    pub last_view_h: f32,
+    pub last_fs_poll_ns: u64,
+    pub last_log_poll_ns: u64,
+    pub last_output_ns: u64,
+    pub want_focus_pane: bool,
+    pub pane_focused: bool,
+    pub focus_attempts: u8,
+    pub wheel_accum_y: f32,
+    pub font_measured: bool,
+    pub font_cell_w: f32,
+    pub font_ascent: f32,
+    pub font_descent: f32,
+    pub icon_image: ui.ImageId,
+    pub edit_icon_image: ui.ImageId,
+    pub delete_icon_image: ui.ImageId,
+    pub back_icon_image: ui.ImageId,
+}
+
+pub fn RtermUi.new(move store: rterm.store.AppStore) -> RtermUi {
+    let ui = RtermUi {
+        store,
+        live: .None,
+        parked: Vec.new<LivePane>(),
+        rx: std.bytes.Bytes.with_capacity(65536u64),
+        notice: .None,
+        overlay_stack: Vec.new<Overlay>(),
+        settings_tab: 0u8,
+        settings_drag_id: .None,
+        settings_drag_start: .None,
+        host: 0u64,
+        font_size_pt: 13.0f32,
+        font_family: "",
+        new_session_backend: rterm.Backend.Tmux,
+        new_session_name: "",
+        new_route_host: "",
+        new_route_kind: rterm.route.RouteKind.Direct,
+        pending_width: 0.0f32,
+        pending_height: 0.0f32,
+        pending_resize: false,
+        resize_preview_active: false,
+        resize_deadline_ns: 0u64,
+        resize_committed_w: 0.0f32,
+        resize_committed_h: 0.0f32,
+        resize_committed_cols: 0u64,
+        resize_committed_rows: 0u64,
+        last_view_w: 0.0f32,
+        last_view_h: 0.0f32,
+        last_fs_poll_ns: 0u64,
+        last_log_poll_ns: 0u64,
+        last_output_ns: 0u64,
+        want_focus_pane: true,
+        pane_focused: false,
+        focus_attempts: 0u8,
+        wheel_accum_y: 0.0f32,
+        font_measured: false,
+        font_cell_w: 8.4f32,
+        font_ascent: 12.0f32,
+        font_descent: 4.0f32,
+        icon_image: ui.ImageId.none(),
+        edit_icon_image: ui.ImageId.none(),
+        delete_icon_image: ui.ImageId.none(),
+        back_icon_image: ui.ImageId.none(),
+    }
+    ui
+}
+
+/// Split the unused vertical space evenly above/below a whole number of rows.
+/// Whole-point padding keeps glyph origins crisp and centered in the pane.
+fn rterm_center_pad(h: f32, cell_h: f32, rows: u64) -> f32 {
+    if !std.f32.is_finite(h) || !(h > 0.0f32) || !std.f32.is_finite(cell_h) || !(cell_h > 0.0f32) {
+        return 0.0f32
+    }
+    let used = rows.to_f32() * cell_h
+    let slack = h - used
+    if slack > 0.0f32 { std.f32.trunc(slack * 0.5f32) } else { 0.0f32 }
+}
+
+/// Monospace metrics fitted to the pane. Columns spread the horizontal remainder
+/// across cells; rows use whole-point cell heights (no seams) and are floored so
+/// the last row is never clipped. The leftover vertical slack becomes centered pad_y.
+fn rterm_metrics(state: RtermUi, w: f32, h: f32) -> ui.terminal.CellMetrics {
+    let sw = if std.f32.is_finite(w) && w > 0.0f32 { w } else { 1100.0f32 }
+    let sh = if std.f32.is_finite(h) && h > 0.0f32 { h } else { 689.0f32 }
+    let size_scale = if std.f32.is_finite(state.font_size_pt) && state.font_size_pt > 0.0f32 {
+        state.font_size_pt / 13.0f32
+    } else {
+        1.0f32
+    }
+    let base_w = (if state.font_measured && state.font_cell_w > 1.0f32 { state.font_cell_w } else { 8.4f32 }) * size_scale
+    let ascent = (if state.font_measured && state.font_ascent > 1.0f32 { state.font_ascent } else { 12.0f32 }) * size_scale
+    let descent = (if state.font_measured && state.font_descent > 0.5f32 { state.font_descent } else { 4.0f32 }) * size_scale
+    let cols_f = std.num.max<f32>(1.0f32, std.f32.trunc(sw / base_w))
+    let cols = cols_f.to_u64().to_f32()
+    let cell_h = std.num.max<f32>(8.0f32, std.f32.ceil(ascent + descent))
+    let base = ui.terminal.CellMetrics {
+        cell_w: sw / (cols + 0.001f32),
+        cell_h,
+        ascent,
+        descent,
+        pad_x: 0.0f32,
+        pad_y: 0.0f32,
+    }
+    let rows = ui.terminal.CellMetrics.grid_for(base, sw, sh).rows
+    let pad_y = rterm_center_pad(sh, cell_h, rows)
+    ui.terminal.CellMetrics {
+        cell_w: base.cell_w,
+        cell_h,
+        ascent,
+        descent,
+        pad_x: 0.0f32,
+        pad_y,
+    }
+}
+
+fn rterm_grid(metrics: ui.terminal.CellMetrics, w: f32, h: f32) -> vt.GridSize {
+    ui.terminal.CellMetrics.grid_for(metrics, w, h)
+}
+
+fn term_gap_rgb(palette: vt.Palette, color: vt.Color, fallback: vt.Rgb) -> vt.Rgb {
+    match color {
+        .Default => fallback,
+        .Indexed(idx) => palette.get(.Palette(idx)),
+        .Rgb { r, g, b } => vt.Rgb { r, g, b },
+    }
+}
+
+fn term_gap_paint<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, rgb: vt.Rgb) {
+    if !(w > 0.0f32) || !(h > 0.0f32) { return }
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(x, y, w, h),
+        fill: ui.Color.srgb(rgb.r, rgb.g, rgb.b, 1.0f32),
+    })
+}
+
+/// Copy one edge row's background (default palette background + palette-resolved
+/// bg spans + reverse-default runs) into the vertical padding beside the grid.
+fn term_gap_paint_row<Msg>(
+    mut v: ui.View<Msg>,
+    row: vt.RowSnapshot,
+    cols: u64,
+    cw: f32,
+    full_w: f32,
+    y: f32,
+    h: f32,
+    palette: vt.Palette,
+    base_fg: vt.Rgb,
+    base_bg: vt.Rgb,
+) {
+    term_gap_paint(mut v, 0.0f32, y, full_w, h, base_bg)
+    let line_size = row.line_size
+    let is_dw = !(line_size is vt.LineSize.Single)
+    let step_cw = if is_dw { cw * 2.0f32 } else { cw }
+    let vis_cols = vt.line_size_effective_cols(cols, line_size)
+    if vis_cols == 0u64 { return }
+    for span in row.bg_spans {
+        if span.end_col > span.start_col && span.start_col < vis_cols {
+            let s_end = if span.end_col > vis_cols { vis_cols } else { span.end_col }
+            let x = span.start_col.to_f32() * step_cw
+            let w = (s_end - span.start_col).to_f32() * step_cw
+            let clamped_w = if x < full_w && x + w > full_w { full_w - x } else { w }
+            term_gap_paint(mut v, x, y, clamped_w, h, term_gap_rgb(palette, span.color, base_bg))
+        }
+    }
+    for run in row.runs {
+        if run.end_col > run.start_col && run.start_col < vis_cols
+            && run.style.has_attr(vt.ATTR_REVERSE) && (run.style.fg() is vt.Color.Default)
+        {
+            let r_end = if run.end_col > vis_cols { vis_cols } else { run.end_col }
+            let x = run.start_col.to_f32() * step_cw
+            let w = (r_end - run.start_col).to_f32() * step_cw
+            let clamped_w = if x < full_w && x + w > full_w { full_w - x } else { w }
+            term_gap_paint(mut v, x, y, clamped_w, h, base_fg)
+        }
+    }
+}
+
+/// Palette-resolved background color of one cell in an edge row (last column extension).
+fn term_gap_col_rgb(
+    row: vt.RowSnapshot,
+    col_index: u64,
+    cols: u64,
+    palette: vt.Palette,
+    base_fg: vt.Rgb,
+    base_bg: vt.Rgb,
+) -> vt.Rgb {
+    let line_size = row.line_size
+    let vis_cols = vt.line_size_effective_cols(cols, line_size)
+    let c = if col_index >= vis_cols {
+        if vis_cols == 0u64 { 0u64 } else { vis_cols - 1u64 }
+    } else {
+        col_index
+    }
+    let out = base_bg
+    for span in row.bg_spans {
+        if c >= span.start_col && c < span.end_col {
+            out = term_gap_rgb(palette, span.color, base_bg)
+        }
+    }
+    for run in row.runs {
+        if c >= run.start_col && c < run.end_col
+            && run.style.has_attr(vt.ATTR_REVERSE) && (run.style.fg() is vt.Color.Default)
+        {
+            out = base_fg
+        }
+    }
+    out
+}
+
+/// Fill the centered-grid padding with the terminal background colors instead of
+/// exposing the pane's dark backing. Vertical gaps repeat the first/last row's
+/// background; a horizontal remainder repeats the last column's background.
+fn draw_terminal_gap_fill<Msg>(pane: ui.terminal.PaneState, pane_w: f32, pane_h: f32, mut v: ui.View<Msg>) {
+    let rows = pane.snap.rows.len()
+    let cols = pane.snap.size.cols
+    if rows == 0u64 || cols == 0u64 { return }
+    let cw = pane.metrics.cell_w
+    let ch = pane.metrics.cell_h
+    if !std.f32.is_finite(cw) || !(cw > 0.0f32) || !std.f32.is_finite(ch) || !(ch > 0.0f32)
+        || !std.f32.is_finite(pane_w) || !(pane_w > 0.0f32) || !std.f32.is_finite(pane_h) || !(pane_h > 0.0f32)
+    {
+        return
+    }
+    let pad_x = if std.f32.is_finite(pane.metrics.pad_x) && pane.metrics.pad_x > 0.0f32 { pane.metrics.pad_x } else { 0.0f32 }
+    let pad_y = if std.f32.is_finite(pane.metrics.pad_y) && pane.metrics.pad_y > 0.0f32 { pane.metrics.pad_y } else { 0.0f32 }
+    let grid_w = cols.to_f32() * cw
+    let grid_h = rows.to_f32() * ch
+    let top_h = if pad_y < pane_h { pad_y } else { pane_h }
+    let grid_bottom = pad_y + grid_h
+    let bottom_y = if grid_bottom < pane_h { grid_bottom } else { pane_h }
+    let bottom_h = pane_h - bottom_y
+    let grid_right = pad_x + grid_w
+    let right_x = if grid_right < pane_w { grid_right } else { pane_w }
+    let right_w = pane_w - right_x
+    if top_h <= 0.01f32 && bottom_h <= 0.01f32 && right_w <= 0.01f32 { return }
+    let palette = pane.snap_palette
+    let eff_fg = palette.get(.Foreground)
+    let eff_bg = palette.get(.Background)
+    let global_reverse = pane.snap_reverse_video
+    let base_fg = if global_reverse { eff_bg } else { eff_fg }
+    let base_bg = if global_reverse { eff_fg } else { eff_bg }
+    v.col("term_gap_fill", ui.Box.fill(), |mut v| {
+        v.decorative()
+        if top_h > 0.01f32 {
+            let first = pane.snap.rows[0]
+            term_gap_paint_row(mut v, first, cols, cw, pane_w, 0.0f32, top_h, palette, base_fg, base_bg)
+            if right_w > 0.01f32 {
+                let rgb = term_gap_col_rgb(first, cols - 1u64, cols, palette, base_fg, base_bg)
+                term_gap_paint(mut v, right_x, 0.0f32, right_w, top_h, rgb)
+            }
+        }
+        if bottom_h > 0.01f32 {
+            let last = pane.snap.rows[rows - 1u64]
+            term_gap_paint_row(mut v, last, cols, cw, pane_w, bottom_y, bottom_h, palette, base_fg, base_bg)
+            if right_w > 0.01f32 {
+                let rgb = term_gap_col_rgb(last, cols - 1u64, cols, palette, base_fg, base_bg)
+                term_gap_paint(mut v, right_x, bottom_y, right_w, bottom_h, rgb)
+            }
+        }
+        if right_w > 0.01f32 {
+            let r = 0u64
+            while r < rows {
+                let y = pad_y + r.to_f32() * ch
+                if y < pane_h {
+                    let rgb = term_gap_col_rgb(pane.snap.rows[r], cols - 1u64, cols, palette, base_fg, base_bg)
+                    let h = if y + ch > pane_h { pane_h - y } else { ch }
+                    term_gap_paint(mut v, right_x, y, right_w, h, rgb)
+                }
+                r += 1u64
+            }
+        }
+    })
+}
+
+fn pane_focus_id() -> ui.Id {
+    ui.key("root").child("main").child("pane_area").child("pane_stack").child("pane_host")
+}
+
+fn overlay_is_none(state: RtermUi) -> bool {
+    state.overlay_stack.len() == 0u64
+}
+
+fn overlay_top(state: RtermUi) -> Option<Overlay> {
+    let depth = state.overlay_stack.len()
+    if depth == 0u64 {
+        .None
+    } else {
+        .Some(state.overlay_stack[depth - 1u64])
+    }
+}
+
+fn push_overlay(mut state: RtermUi, overlay: Overlay) {
+    if state.overlay_stack.len() >= 8u64 {
+        return
+    }
+    state.overlay_stack.push(overlay)
+}
+
+fn drop_top_overlay(mut state: RtermUi) -> Option<Overlay> {
+    let depth = state.overlay_stack.len()
+    if depth == 0u64 {
+        return .None
+    }
+    let top = state.overlay_stack[depth - 1u64]
+    state.overlay_stack.truncate(depth - 1u64)
+    .Some(top)
+}
+
+fn pop_overlay_cleanup(mut state: RtermUi) {
+    match drop_top_overlay(mut state) {
+        .Some(overlay) => {
+            match overlay {
+                .Editor => {
+                    state.store.editor = .None
+                    state.new_route_host = ""
+                },
+                .NewSession => {
+                    state.new_session_name = ""
+                },
+                .Settings => {
+                    state.settings_drag_id = .None
+                    state.settings_drag_start = .None
+                },
+                _ => (),
+            }
+            if overlay_is_none(state) {
+                resume_pane_page(mut state)
+            }
+        },
+        .None => (),
+    }
+}
+
+fn clear_overlays(mut state: RtermUi) {
+    if !overlay_is_none(state) {
+        state.overlay_stack.clear()
+        state.settings_drag_id = .None
+        state.settings_drag_start = .None
+        state.store.editor = .None
+        state.new_session_name = ""
+        resume_pane_page(mut state)
+    }
+}
+
+fn settings_file_path() -> str needs { std.sys.Env } {
+    rterm.paths.join(rterm.paths.places_directory(), "settings.toml")
+}
+
+fn load_font_settings(mut state: RtermUi) needs { std.sys.Fs, std.sys.Env } {
+    let path = settings_file_path()
+    let text: str = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed { .. } => return,
+    }
+    for line in text.lines() {
+        let trimmed = std.text.trim(line)
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        let eq = trimmed.len
+        let i = 0u64
+        while i < trimmed.len {
+            if trimmed.byte(i) == 61u8 {
+                eq = i
+                break
+            }
+            i += 1u64
+        }
+        if eq >= trimmed.len { continue }
+        let key = std.text.trim(trimmed[0u64..eq])
+        let value = std.text.trim(trimmed[eq + 1u64..trimmed.len])
+        if key == "font_size_pt" {
+            match try { std.num.parse_f32(value)? } {
+                .Ok(size) => if std.f32.is_finite(size) && size >= 8.0f32 && size <= 32.0f32 {
+                    state.font_size_pt = size
+                },
+                .Err(_) => (),
+            }
+        } else if key == "font_family" {
+            state.font_family = value.clone()
+        }
+    }
+}
+
+fn save_font_settings(state: RtermUi) needs { std.sys.Fs, std.sys.Env } {
+    let directory = rterm.paths.places_directory()
+    match try { std.sys.Fs.make_dir_all(directory)? } {
+        .Ok(()) => (),
+        .Err(_) => return,
+    }
+    let path = settings_file_path()
+    let size = state.font_size_pt.to_i64()
+    let text = "version = 1\nfont_size_pt = ${size}\nfont_family = ${state.font_family}\n"
+    let _ = try { std.sys.write_text(path, text)? }
+}
+
+fn apply_font_family(mut state: RtermUi) needs { ui.WindowHost } {
+    if state.host == 0u64 { return }
+    let family = std.text.trim(state.font_family)
+    let family_vec = std.bytes.of_str(family)
+    let family_bytes = family_vec.view_of()
+    let _ = ui.WindowHost.font(state.host, ui.FACE_MONO.to_u64(), family_bytes, 0u64)
+    let sample_w = ui.WindowHost.measure_text(
+        state.host,
+        b"MMMMMMMMMM",
+        13.0f32,
+        ui.FACE_MONO.to_u64(),
+        family_bytes,
+    )
+    let slots: [f32; 4] = [0.0; 4]
+    let got = ui.WindowHost.font_metrics(state.host, 13.0f32, ui.FACE_MONO.to_u64(), mut slots)
+    if std.f32.is_finite(sample_w) && sample_w > 10.0f32 {
+        state.font_cell_w = sample_w / 10.0f32
+        state.font_measured = true
+    }
+    if got == 4u64 && std.f32.is_finite(slots[0u64]) && slots[0u64] > 1.0f32 {
+        state.font_ascent = slots[0u64]
+        state.font_descent = if std.f32.is_finite(slots[1u64]) && slots[1u64] > 0.5f32 { slots[1u64] } else { 4.0f32 }
+        state.font_measured = true
+    }
+    state.last_view_w = -1.0f32
+    state.last_view_h = -1.0f32
+}
+
+fn pane_can_focus(state: RtermUi) -> bool {
+    if !overlay_is_none(state) { return false }
+    match state.live {
+        .Some(entry) => state.store.selected_id == .Some(entry.place_id),
+        .None => false,
+    }
+}
+
+fn close_entry(move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
+    let LivePane { session, .. } = entry
+    let _ = ui.terminal.LocalSession.kill_and_close(move session)
+}
+
+fn set_live(mut state: RtermUi, move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
+    let prev = std.mem.replace(mut state.live, Option<LivePane>.Some(move entry))
+    match move prev {
+        .Some(old) => close_entry(move old),
+        .None => (),
+    }
+}
+
+fn set_live_opt(mut state: RtermUi, move value: Option<LivePane>) needs { pty.PtySys, std.os.Libc } {
+    let prev = std.mem.replace(mut state.live, move value)
+    match move prev {
+        .Some(old) => close_entry(move old),
+        .None => (),
+    }
+}
+
+fn close_live(mut state: RtermUi) needs { pty.PtySys, std.os.Libc } {
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    match move old {
+        .Some(entry) => close_entry(move entry),
+        .None => (),
+    }
+}
+
+fn close_live_id(mut state: RtermUi, id: std.Uuid) needs { pty.PtySys, std.os.Libc } {
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    match move old {
+        .Some(entry) => {
+            if entry.place_id == id {
+                close_entry(move entry)
+            } else {
+                set_live(mut state, move entry)
+            }
+        },
+        .None => (),
+    }
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        if entry.place_id == id {
+            close_entry(move entry)
+        } else {
+            state.parked.push(move entry)
+        }
+    }
+}
+
+fn drop_all_live(mut state: RtermUi) needs { pty.PtySys, std.os.Libc } {
+    close_live(mut state)
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        close_entry(move entry)
+    }
+}
+
+fn put_live(mut state: RtermUi, move entry: LivePane) needs { pty.PtySys, std.os.Libc } {
+    let id = entry.place_id
+    // Keep the previous tab alive in the background instead of closing it.
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    match move old {
+        .Some(prev) => {
+            if prev.place_id == id {
+                close_entry(move prev)
+            } else {
+                state.parked.push(move prev)
+            }
+        },
+        .None => (),
+    }
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for prev in move parked {
+        if prev.place_id == id {
+            close_entry(move prev)
+        } else {
+            state.parked.push(move prev)
+        }
+    }
+    set_live(mut state, move entry)
+}
+
+fn parked_index(state: RtermUi, id: std.Uuid, generation: u32) -> Option<u64> {
+    for index in 0u64..state.parked.len() {
+        let entry = state.parked[index]
+        if entry.place_id == id && entry.generation == generation {
+            return .Some(index)
+        }
+    }
+    .None
+}
+
+fn reset_pane_view(mut state: RtermUi, had_live: bool) {
+    state.last_view_w = -1.0f32
+    state.last_view_h = -1.0f32
+    state.pending_resize = false
+    state.resize_preview_active = false
+    state.resize_deadline_ns = 0u64
+    state.last_log_poll_ns = 0u64
+    state.wheel_accum_y = 0.0f32
+    state.focus_attempts = 0u8
+    if !had_live || !state.pane_focused {
+        state.pane_focused = false
+        state.want_focus_pane = true
+    } else {
+        state.want_focus_pane = false
+    }
+}
+
+fn resume_pane_page(mut state: RtermUi) {
+    state.last_view_w = -1.0f32
+    state.last_view_h = -1.0f32
+    state.pending_resize = false
+    state.resize_preview_active = false
+    state.resize_deadline_ns = 0u64
+    state.last_log_poll_ns = 0u64
+    state.wheel_accum_y = 0.0f32
+    state.pane_focused = false
+    state.want_focus_pane = true
+    state.focus_attempts = 0u8
+}
+
+fn begin_edit_place(mut state: RtermUi, index: u64) {
+    if index >= state.store.places.len() {
+        return
+    }
+    let place = state.store.places[index].clone()
+    state.store.begin_edit(place)
+    state.new_route_host = ""
+    state.new_route_kind = rterm.route.RouteKind.Direct
+    push_overlay(mut state, .Editor)
+}
+
+fn begin_new_session_for(mut state: RtermUi, index: u64) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    if index < state.store.places.len() {
+        state.store.select_place_at(index)
+        ensure_selected_live(mut state, .None)
+    }
+    push_overlay(mut state, .NewSession)
+    state.new_session_backend = rterm.Backend.Tmux
+    state.new_session_name = ""
+}
+
+fn ensure_selected_live(
+    mut state: RtermUi,
+    specific_route: Option<rterm.route.Route>,
+) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let id = match state.store.selected_id {
+        .Some(value) => value
+        .None => return,
+    }
+    let generation = state.store.attach_generation(id)
+    match state.live {
+        .Some(entry) => {
+            if entry.place_id == id && entry.generation == generation {
+                state.want_focus_pane = !state.pane_focused
+                return
+            }
+        },
+        .None => (),
+    }
+    if specific_route is .None {
+        if parked_index(state, id, generation) is .Some(index) {
+            let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+            let had_live = old is .Some(_)
+            match move old {
+                .Some(prev) => {
+                    if prev.place_id == id {
+                        close_entry(move prev)
+                    } else {
+                        state.parked.push(move prev)
+                    }
+                },
+                .None => (),
+            }
+            match try { state.parked.remove(index)? } {
+                .Ok(entry) => {
+                    set_live(mut state, move entry)
+                    reset_pane_view(mut state, had_live)
+                },
+                .Err(_) => (),
+            }
+            state.notice = .None
+            return
+        }
+    }
+    // No reusable session: close any stale session for this tab, park the other
+    // live tab, and start a fresh attach for the selected place.
+    let had_live = state.live is .Some(_)
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    match move old {
+        .Some(prev) => {
+            if prev.place_id == id {
+                close_entry(move prev)
+            } else {
+                state.parked.push(move prev)
+            }
+        },
+        .None => (),
+    }
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        if entry.place_id == id {
+            close_entry(move entry)
+        } else {
+            state.parked.push(move entry)
+        }
+    }
+    reset_pane_view(mut state, had_live)
+    attach_place(mut state, specific_route)
+}
+
+fn discard_ui(move state: RtermUi) needs { pty.PtySys, std.os.Libc } {
+    let RtermUi { live: slot, parked: spots, .. } = move state
+    match move slot {
+        .Some(entry) => close_entry(move entry),
+        .None => (),
+    }
+    for entry in move spots {
+        close_entry(move entry)
+    }
+}
+
+fn attach_error(mut state: RtermUi, id: std.Uuid, message: str, generation: u32) {
+    state.store.fail_attach(id, message.clone(), .Some(generation))
+    state.notice = .Some(message.clone())
+}
+
+fn attach_place(
+    mut state: RtermUi,
+    specific_route: Option<rterm.route.Route>,
+) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let id = match state.store.selected_id {
+        .Some(value) => value,
+        .None => return,
+    }
+    let place = match state.store.selected_place() {
+        .Some(value) => value,
+        .None => return,
+    }
+    let generation = state.store.attach_generation(id)
+    let mut_route: Option<rterm.route.Route> = .None
+    if !place.is_local() {
+        let choice_result: Result<rterm.probe.Choice, rterm.probe.ChooseError> = match specific_route {
+            .Some(route) => try rterm.probe.choose_route(place, route),
+            .None => try rterm.probe.choose_preferred(place),
+        }
+        let choice = match choice_result {
+            .Ok(value) => value,
+            .Err(err) => {
+                let message = err.message()
+                attach_error(mut state, id, message, generation)
+                return
+            },
+        }
+        match choice.learned {
+            .Some(fingerprint) => state.store.learn_fingerprint(id, fingerprint),
+            .None => (),
+        }
+        state.store.remember_route(id, choice.route.clone())
+        match try rterm.probe.install_known_hosts(place, choice.clone()) {
+            .Ok(_) => (),
+            .Err(err) => {
+                attach_error(mut state, id, std.text.show(err), generation)
+                return
+            },
+        }
+        mut_route = .Some(choice.route.clone())
+    }
+    let verbose: Option<str> = if place.is_local() {
+        .None
+    } else {
+        .Some(rterm.driver.verbose_log_path(id, generation))
+    }
+    let launched = rterm.driver.launch(place, mut_route.clone(), verbose.clone())
+    let metrics = rterm_metrics(state, 1100.0f32, 689.0f32)
+    // The runner window starts at 1100x720 logical points; the 31 pt chrome
+    // sits above the terminal pane.
+    let size = rterm_grid(metrics, 1100.0f32, 689.0f32)
+    let rows = size.rows
+    let cols = size.cols
+    let pane = ui.terminal.PaneState.new(rows, cols, .Dark)
+    pane.set_metrics(metrics, state.font_size_pt)
+    let unset: Vec<str> = Vec.new()
+    for pair in std.sys.Env.vars() {
+        if pair.0.starts_with("HERDR_") {
+            unset.push(pair.0.clone())
+        }
+    }
+    let extra: [(str, str); 0] = []
+    let cwd = launched.current_directory ?? ""
+    let args = launched.arguments
+    let session_result: Result<ui.terminal.LocalSession, std.sys.IoError> = try ui.terminal.LocalSession.spawn_with_env(
+        launched.executable,
+        args.view_of(),
+        cwd,
+        size,
+        extra,
+        .None,
+        move unset,
+    )
+    let session = match session_result {
+        .Ok(value) => value,
+        .Err(err) => {
+            let message = std.text.show(err)
+            attach_error(mut state, id, message, generation)
+            return
+        },
+    }
+    put_live(mut state, LivePane {
+        place_id: id,
+        generation,
+        session,
+        pane,
+        verbose_log: verbose,
+        log_seen: 0u64,
+        saw_output: false,
+        tx_pending: std.bytes.Bytes.new(),
+        tx_off: 0u64,
+        parked_rx: std.bytes.Bytes.new(),
+    })
+    reset_pane_view(mut state, true)
+    state.notice = .None
+}
+
+const MAX_CLIPBOARD_BYTES: u64 = 67_108_864u64
+const RESIZE_SETTLE_NS: u64 = 150_000_000u64
+
+fn clipboard_read_text(host: u64) -> Option<str> needs { ui.WindowHost } {
+    if host == 0u64 { return .None }
+    let empty_buf: buf<u8> = std.buf.filled<u8>(0u64, 0u8)
+    let empty: [u8] = std.buf.slice_u8_mut(mut empty_buf, 0u64, 0u64)
+    let needed = ui.WindowHost.clipboard_read(host, mut empty)
+    if needed == 0u64 || needed > MAX_CLIPBOARD_BYTES { return .None }
+    let raw: buf<u8> = std.buf.filled<u8>(needed, 0u8)
+    let out: [u8] = std.buf.slice_u8_mut(mut raw, 0u64, needed)
+    let got = ui.WindowHost.clipboard_read(host, mut out)
+    if got == needed {
+        .Some(std.text.from_utf8_lossy(out[0u64..needed]))
+    } else {
+        .None
+    }
+}
+
+fn clipboard_write_text(host: u64, text: str) needs { ui.WindowHost } {
+    if host == 0u64 { return }
+    let bytes = std.bytes.of_str(text)
+    let _ = ui.WindowHost.clipboard_write(host, bytes.view_of())
+}
+
+priv fn clipboard_chord(
+    code: KeyCode,
+    shift: bool,
+    alt: bool,
+    ctrl: bool,
+    super_key: bool,
+) -> Option<ClipboardChord> {
+    if alt { return .None }
+    let ch = match code {
+        .Char(value) => if value >= 65u32 && value <= 90u32 { value + 32u32 } else { value },
+        _ => 0u32,
+    }
+    match ui.terminal.HostPlatform.current() {
+        .MacOs => {
+            let cmd_only = super_key && !shift && !ctrl
+            let ctrl_shift = ctrl && shift && !super_key
+            if (cmd_only || ctrl_shift) && ch == 99u32 { return .Some(.Copy) }
+            if (cmd_only || ctrl_shift) && ch == 118u32 { return .Some(.Paste) }
+            .None
+        },
+        .Other => {
+            let ctrl_shift = ctrl && shift && !super_key
+            if ctrl_shift && ch == 99u32 { return .Some(.Copy) }
+            if ctrl_shift && ch == 118u32 { return .Some(.Paste) }
+            if !ctrl && !super_key && shift {
+                match code {
+                    .Insert => return .Some(.Paste),
+                    _ => (),
+                }
+            }
+            if ctrl && !super_key && !shift {
+                match code {
+                    .Insert => return .Some(.Copy),
+                    _ => (),
+                }
+            }
+            .None
+        },
+    }
+}
+
+fn flush_entry_tx(mut entry: LivePane) needs { pty.PtySys, std.os.Libc } {
+    if entry.session.has_pending_tx() {
+        let _ = try { entry.session.flush_tx()? }
+    }
+    let pending_len = entry.tx_pending.view_of().len
+    if entry.tx_off < pending_len && entry.session.pending_tx_len() < TX_INFLIGHT_LIMIT {
+        let remain = pending_len - entry.tx_off
+        let take = if remain > TX_CHUNK_BYTES { TX_CHUNK_BYTES } else { remain }
+        let chunk_copy = std.bytes.Bytes.with_capacity(take)
+        chunk_copy.push_bytes(entry.tx_pending.view_of()[entry.tx_off .. entry.tx_off + take])
+        let sent_ok = match try { entry.session.send(chunk_copy.view_of())? } {
+            .Ok(_) => true,
+            .Err(_) => false,
+        }
+        if sent_ok { entry.tx_off += take }
+    }
+    let after_len = entry.tx_pending.view_of().len
+    if entry.tx_off >= after_len {
+        if after_len > 0u64 {
+            entry.tx_pending.clear()
+            entry.tx_off = 0u64
+        }
+    } else if entry.tx_off > 4096u64 {
+        let rem = after_len - entry.tx_off
+        entry.tx_pending.copy_within(0u64, entry.tx_off, rem)
+        entry.tx_pending.truncate(rem)
+        entry.tx_off = 0u64
+    }
+}
+
+fn send_actions(
+    mut entry: LivePane,
+    host: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+) -> Option<str> needs { pty.PtySys, std.os.Libc, ui.WindowHost } {
+    let drained = std.mem.replace(mut actions, Vec.new<ui.terminal.PaneAction>())
+    let paste_request: Option<str> = .None
+    for action in move drained {
+        match move action {
+            .SendBytes(bytes) => {
+                entry.tx_pending.push_bytes(bytes.view_of())
+            },
+            .ResizePty { size, pixels } => {
+                let _ = try { entry.session.resize(size, pixels)? }
+            },
+            .CopyText(text) => {
+                clipboard_write_text(host, text)
+            },
+            .RequestPaste => {
+                paste_request = clipboard_read_text(host)
+            },
+            .OpenLink(_) | .Bell | .TitleChanged(_) | .CwdChanged(_) | .OscExt(_) | .TmuxControl(_) => (),
+        }
+    }
+    flush_entry_tx(mut entry)
+    paste_request
+}
+
+fn handle_pane_actions(
+    move entry: LivePane,
+    host: u64,
+    move actions: Vec<ui.terminal.PaneAction>,
+    now_ns: u64,
+) -> LivePane needs { pty.PtySys, std.os.Libc, ui.WindowHost } {
+    let paste = send_actions(mut entry, host, move actions)
+    match paste {
+        .Some(text) => {
+            if text.len > 0u64 {
+                let next: Vec<ui.terminal.PaneAction> = Vec.new()
+                entry.pane.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut next)
+                let _ = send_actions(mut entry, host, move next)
+            }
+        },
+        .None => (),
+    }
+    entry
+}
+
+priv fn pane_mods(shift: bool, alt: bool, ctrl: bool, super_key: bool) -> vt.KeyMods {
+    vt.KeyMods {
+        shift,
+        alt,
+        ctrl,
+        super_key,
+        caps_lock: false,
+        num_lock: false,
+        alt_side: vt.KeySide.Either,
+    }
+}
+
+fn pane_cell(state: RtermUi, x: f32, y: f32) -> (u64, u64) {
+    let metrics = rterm_metrics(state, state.last_view_w, state.last_view_h)
+    let size = rterm_grid(metrics, state.last_view_w, state.last_view_h)
+    ui.terminal.CellMetrics.hit_cell(metrics, x, y, size)
+}
+
+fn vt_button(button: u8) -> vt.MouseButton {
+    if button == 1u8 {
+        vt.MouseButton.Right
+    } else if button == 2u8 {
+        vt.MouseButton.Middle
+    } else {
+        vt.MouseButton.Left
+    }
+}
+
+fn dispatch_pane_input(
+    mut state: RtermUi,
+    input: ui.terminal.PaneInput,
+    now_ns: u64,
+) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    std.sys.Clock,
+} {
+    let host = state.host
+    let old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    match old {
+        .Some(entry) => {
+            let actions: Vec<ui.terminal.PaneAction> = Vec.new()
+            entry.pane.handle_input(input, now_ns, mut actions)
+            let updated = handle_pane_actions(move entry, host, move actions, now_ns)
+            put_live(mut state, move updated)
+        },
+        .None => (),
+    }
+}
+
+fn poll_entry(
+    mut state: RtermUi,
+    move entry: LivePane,
+    active: bool,
+    now_ns: u64,
+) -> (Option<LivePane>, bool) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    std.sys.Fs,
+} {
+    let host = state.host
+    let changed = false
+    if active && state.pending_resize {
+        state.pending_resize = false
+        // Keep the old terminal grid/PTY intact while the window moves, and
+        // stretch/shrink its cells to fill the terminal pane exactly. The top
+        // bar reflows normally; the real terminal reflow and PTY resize happen
+        // once the resize settles.
+        let has_committed = state.resize_committed_w > 1.0f32 && state.resize_committed_h > 1.0f32
+        let base_w = if has_committed { state.resize_committed_w } else { state.pending_width }
+        let base_h = if has_committed { state.resize_committed_h } else { state.pending_height }
+        let base_metrics = rterm_metrics(state, base_w, base_h)
+        let base_grid = ui.terminal.CellMetrics.grid_for(base_metrics, base_w, base_h)
+        let old_cols = if state.resize_committed_cols > 0u64 { state.resize_committed_cols } else { base_grid.cols }
+        let old_rows = if state.resize_committed_rows > 0u64 { state.resize_committed_rows } else { base_grid.rows }
+        let old_cols_f = std.num.max<u64>(1u64, old_cols).to_f32()
+        let old_rows_f = std.num.max<u64>(1u64, old_rows).to_f32()
+        let sx = state.pending_width / base_w
+        let sy = state.pending_height / base_h
+        let raw_scale = if sx < sy { sx } else { sy }
+        let font_scale = if !std.f32.is_finite(raw_scale) || raw_scale < 0.1f32 {
+            0.1f32
+        } else if raw_scale > 4.0f32 {
+            4.0f32
+        } else {
+            raw_scale
+        }
+        let preview_cell_h = std.num.max<f32>(1.0f32, std.f32.trunc(state.pending_height / old_rows_f))
+        let preview_pad_y = rterm_center_pad(state.pending_height, preview_cell_h, old_rows)
+        let preview_v_ratio = preview_cell_h / std.num.max<f32>(1.0f32, base_metrics.cell_h)
+        let preview_metrics = ui.terminal.CellMetrics {
+            cell_w: state.pending_width / old_cols_f,
+            cell_h: preview_cell_h,
+            ascent: base_metrics.ascent * preview_v_ratio,
+            descent: base_metrics.descent * preview_v_ratio,
+            pad_x: 0.0f32,
+            pad_y: preview_pad_y,
+        }
+        entry.pane.set_metrics(preview_metrics, state.font_size_pt * font_scale)
+        entry.pane.flush_snapshot()
+        state.resize_preview_active = true
+        state.resize_deadline_ns = now_ns + RESIZE_SETTLE_NS
+        changed = true
+    }
+    if active && state.resize_preview_active && now_ns >= state.resize_deadline_ns {
+        state.resize_preview_active = false
+        let resize_now = if now_ns >= 60_000_000u64 { now_ns - 60_000_000u64 } else { 0u64 }
+        let final_metrics = rterm_metrics(state, state.pending_width, state.pending_height)
+        let final_grid = rterm_grid(final_metrics, state.pending_width, state.pending_height)
+        entry.pane.set_metrics(final_metrics, state.font_size_pt)
+        let resize_actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        entry.pane.handle_input(
+            ui.terminal.PaneInput.Resize {
+                width_pt: state.pending_width,
+                height_pt: state.pending_height,
+            },
+            resize_now,
+            mut resize_actions,
+        )
+        entry = handle_pane_actions(move entry, host, move resize_actions, now_ns)
+        let resize_tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        entry.pane.tick(now_ns, mut resize_tick_actions)
+        entry = handle_pane_actions(move entry, host, move resize_tick_actions, now_ns)
+        entry.pane.flush_snapshot()
+        state.resize_committed_w = state.pending_width
+        state.resize_committed_h = state.pending_height
+        state.resize_committed_cols = final_grid.cols
+        state.resize_committed_rows = final_grid.rows
+        changed = true
+    }
+    let limits = ui.terminal.KittyTransferLimits.none()
+    let mut_exit: Option<pty.ExitStatus> = .None
+    let had_data = false
+    if !active {
+        let parked_len = entry.parked_rx.view_of().len
+        if parked_len < PARKED_RX_LIMIT {
+            let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut entry.parked_rx)
+            match read_result {
+                .Ok(ui.terminal.PollRead.Ready(_)) => (),
+                .Ok(ui.terminal.PollRead.Pending) => (),
+                .Ok(ui.terminal.PollRead.Eof) => {
+                    mut_exit = entry.session.try_wait()
+                    if mut_exit is .None { mut_exit = .Some(pty.ExitStatus.Unknown) }
+                    changed = true
+                },
+                .Err(_) => {
+                    mut_exit = entry.session.try_wait()
+                    if mut_exit is .None { mut_exit = .Some(pty.ExitStatus.Unknown) }
+                    changed = true
+                },
+            }
+        }
+        if mut_exit is .None {
+            if entry.session.try_wait() is .Some(status) {
+                mut_exit = .Some(status)
+                changed = true
+            }
+        }
+        flush_entry_tx(mut entry)
+        let id = entry.place_id
+        let generation = entry.generation
+        match mut_exit {
+            .Some(status) => {
+                let code: Option<i32> = match pty.ExitStatus.code(status) {
+                    .Some(value) => .Some(value.to_i32()),
+                    .None => .None,
+                }
+                state.store.handle_exit(id, code, .Some(generation))
+                let session = entry.session
+                let _ = ui.terminal.LocalSession.close(move session)
+                return (.None, true)
+            },
+            .None => return (.Some(move entry), changed),
+        }
+    }
+    std.bytes.Bytes.clear(mut state.rx)
+    if entry.parked_rx.view_of().len > 0u64 {
+        let actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        let parked_data = entry.parked_rx.view_of()
+        entry.pane.feed_local(parked_data, now_ns, limits, mut actions)
+        entry = handle_pane_actions(move entry, host, move actions, now_ns)
+        entry.parked_rx.clear()
+        entry.pane.mark_presented()
+        if !entry.saw_output {
+            entry.saw_output = true
+            state.store.note_tty(entry.place_id)
+        }
+        had_data = true
+        changed = true
+    }
+    let read_chunks = 0u64
+    let read_open = true
+    while read_open && read_chunks < PTY_READ_CHUNKS {
+        let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut state.rx)
+        match read_result {
+            .Ok(ui.terminal.PollRead.Ready(n)) => {
+                if n > 0u64 {
+                    read_chunks += 1u64
+                } else {
+                    read_open = false
+                }
+            },
+            .Ok(ui.terminal.PollRead.Pending) => {
+                read_open = false
+            },
+            .Ok(ui.terminal.PollRead.Eof) => {
+                mut_exit = entry.session.try_wait()
+                if mut_exit is .None {
+                    mut_exit = .Some(pty.ExitStatus.Unknown)
+                }
+                changed = true
+                read_open = false
+            },
+            .Err(_) => {
+                mut_exit = entry.session.try_wait()
+                if mut_exit is .None {
+                    mut_exit = .Some(pty.ExitStatus.Unknown)
+                }
+                changed = true
+                read_open = false
+            },
+        }
+    }
+    let received_len = state.rx.view_of().len
+    if received_len > 0u64 {
+        state.last_output_ns = now_ns
+        let actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        let data = state.rx.view_of()
+        entry.pane.feed_local(data, now_ns, limits, mut actions)
+        entry = handle_pane_actions(move entry, host, move actions, now_ns)
+        entry.pane.mark_presented()
+        if !entry.saw_output {
+            entry.saw_output = true
+            state.store.note_tty(entry.place_id)
+        }
+        had_data = true
+        changed = true
+    }
+    if mut_exit is .None {
+        if entry.session.try_wait() is .Some(status) {
+            mut_exit = .Some(status)
+            changed = true
+        }
+    }
+    let tick_due = match entry.pane.next_tick_deadline_ns(now_ns) {
+        .Some(deadline) => deadline <= now_ns,
+        .None => false,
+    }
+    if (mut_exit is .None) && (had_data || tick_due) {
+        let tick_actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        entry.pane.tick(now_ns, mut tick_actions)
+        entry = handle_pane_actions(move entry, host, move tick_actions, now_ns)
+        if active { changed = true }
+    }
+    flush_entry_tx(mut entry)
+    match entry.verbose_log {
+        .Some(path) => {
+            if now_ns >= state.last_log_poll_ns && now_ns - state.last_log_poll_ns >= 250_000_000u64 {
+                state.last_log_poll_ns = now_ns
+                let text = std.sys.Fs.read_text(path) ?? ""
+                if text.len() > entry.log_seen {
+                    let fresh = std.text.concat(text[entry.log_seen..text.len()], "")
+                    entry.log_seen = text.len()
+                    let lines = std.text.split(fresh, "\n")
+                    for line in lines {
+                        let trimmed = std.text.trim(line)
+                        if trimmed.is_empty() {
+                            continue
+                        }
+                        state.store.ingest_trace(entry.place_id, trimmed)
+                        if active { changed = true }
+                    }
+                }
+            }
+        },
+        .None => (),
+    }
+    let id = entry.place_id
+    let generation = entry.generation
+    match mut_exit {
+        .Some(status) => {
+            let code: Option<i32> = match pty.ExitStatus.code(status) {
+                .Some(value) => .Some(value.to_i32()),
+                .None => .None,
+            }
+            state.store.handle_exit(id, code, .Some(generation))
+            let session = entry.session
+            let _ = ui.terminal.LocalSession.close(move session)
+            (.None, true)
+        },
+        .None => (.Some(move entry), changed),
+    }
+}
+
+fn poll_live(mut state: RtermUi) -> bool needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    std.sys.Fs,
+    std.sys.Clock,
+} {
+    let now_ns = std.sys.Clock.now()
+    let active_old = std.mem.replace(mut state.live, Option<LivePane>.None)
+    let active_result = match active_old {
+        .Some(entry) => poll_entry(mut state, move entry, true, now_ns),
+        .None => (Option<LivePane>.None, false),
+    }
+    let (active_new, active_changed) = active_result
+    set_live_opt(mut state, active_new)
+    let changed = active_changed
+    let parked = std.mem.replace(mut state.parked, Vec.new<LivePane>())
+    for entry in move parked {
+        let result = poll_entry(mut state, move entry, false, now_ns)
+        let (alive, entry_changed) = result
+        if entry_changed { changed = true }
+        match move alive {
+            .Some(value) => state.parked.push(move value),
+            .None => (),
+        }
+    }
+    changed
+}
+
+fn update_editor_field(mut state: RtermUi, field: u8, text: str) {
+    let editor = match state.store.editor {
+        .Some(value) => value.clone(),
+        .None => return,
+    }
+    if field == 0u8 {
+        editor.user = std.text.trim(text).clone()
+    } else if field == 1u8 {
+        editor.host = std.text.trim(text).clone()
+    } else if field == 2u8 {
+        editor.session = std.text.trim(text).clone()
+    } else if field == 3u8 {
+        editor.label = std.text.trim(text).clone()
+    } else if field == 4u8 {
+        editor.fingerprint = std.text.trim(text).clone()
+    }
+    state.store.editor = .Some(editor)
+}
+
+fn next_route_kind(kind: rterm.route.RouteKind) -> rterm.route.RouteKind {
+    match kind {
+        rterm.route.RouteKind.Direct => rterm.route.RouteKind.Mdns,
+        rterm.route.RouteKind.Mdns => rterm.route.RouteKind.Tailscale,
+        rterm.route.RouteKind.Tailscale => rterm.route.RouteKind.Direct,
+    }
+}
+
+pub fn on_ui(mut state: RtermUi, move msg: Msg) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    WindowChrome,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    match move msg {
+        .Poll => {
+            let _ = poll_live(mut state)
+            let _ = state.store.poll_fs()
+            state.last_fs_poll_ns = std.sys.Clock.now()
+        },
+        .Select(index) => {
+            clear_overlays(mut state)
+            state.store.select_place_at(index)
+            ensure_selected_live(mut state, .None)
+        },
+        .AddPlace => {
+            push_overlay(mut state, .Editor)
+            state.store.begin_add()
+            state.new_route_host = ""
+            state.new_route_kind = rterm.route.RouteKind.Direct
+        },
+        .EditSelected => {
+            match state.store.selected_place() {
+                .Some(place) => {
+                    push_overlay(mut state, .Editor)
+                    state.store.begin_edit(place)
+                    state.new_route_host = ""
+                    state.new_route_kind = rterm.route.RouteKind.Direct
+                },
+                .None => (),
+            }
+        },
+        .DeleteSelected => {
+            if match overlay_top(state) { .Some(.Editor) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            }
+            match state.store.selected_id {
+                .Some(id) => {
+                    close_live_id(mut state, id)
+                    state.store.delete(id)
+                    ensure_selected_live(mut state, .None)
+                },
+                .None => (),
+            }
+            if overlay_is_none(state) { resume_pane_page(mut state) }
+        },
+        .MoveSelected(delta) => {
+            match state.store.selected_id {
+                .Some(id) => {
+                    let current: Option<u64> = for index in 0u64..state.store.places.len() {
+                        if state.store.places[index].id == id {
+                            break .Some(index)
+                        }
+                    } else {
+                        .None
+                    }
+                    match current {
+                        .Some(index) => {
+                            let count = state.store.places.len()
+                            if delta < 0i64 && index > 0u64 {
+                                let onto = state.store.places[index - 1u64].id
+                                state.store.move_place(id, onto)
+                            } else if delta > 0i64 && index + 1u64 < count {
+                                let onto = state.store.places[index + 1u64].id
+                                state.store.move_place(id, onto)
+                            }
+                        },
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+        },
+        .Reconnect => {
+            state.store.reconnect_selected()
+            ensure_selected_live(mut state, .None)
+        },
+        .Sleep => {
+            drop_all_live(mut state)
+            state.store.drop_all_connections()
+            clear_overlays(mut state)
+        },
+        .RevealCatalog => {
+            state.store.reveal_catalog()
+            match state.store.catalog_error {
+                .Some(text) => state.notice = .Some(text.clone()),
+                .None => (),
+            }
+        },
+        .ReloadCatalog => {
+            state.store.reload_from_disk()
+            state.notice = state.store.catalog_error.clone()
+        },
+        .ToggleRoutes => {
+            match overlay_top(state) {
+                .Some(.Routes) => pop_overlay_cleanup(mut state),
+                _ => push_overlay(mut state, .Routes),
+            }
+        },
+        .UseRoute(index) => {
+            if state.store.selected_place() is .Some(selected) {
+                if index < selected.routes.len() {
+                    let route = selected.routes[index].clone()
+                    clear_overlays(mut state)
+                    state.store.select(selected.id)
+                    ensure_selected_live(mut state, .Some(route))
+                    resume_pane_page(mut state)
+                }
+            }
+        },
+        .CloseNotice => {
+            state.notice = .None
+            state.store.catalog_error = .None
+        },
+        .OpenSettings => {
+            match overlay_top(state) {
+                .Some(.Settings) => (),
+                _ => {
+                    push_overlay(mut state, .Settings)
+                    state.settings_tab = 0u8
+                },
+            }
+        },
+        .CloseSettings => {
+            match overlay_top(state) {
+                .Some(.Settings) => pop_overlay_cleanup(mut state),
+                _ => (),
+            }
+        },
+        .OverlayBack => {
+            pop_overlay_cleanup(mut state)
+        },
+        .WindowClose => {
+            if state.host != 0u64 {
+                let _ = ui.WindowHost.post_event(state.host, ui.engine.EV_QUIT.to_u64(), 0u64, 0i64, 0i64)
+            }
+        },
+        .WindowMinimize => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.minimize(state.host)
+            }
+        },
+        .WindowToggleZoom => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.zoom(state.host)
+            }
+        },
+        .WindowDragStart => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.drag_begin(state.host)
+            }
+        },
+        .WindowDragMove => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.drag_step(state.host)
+            }
+        },
+        .WindowDragEnd => {
+            if state.host != 0u64 {
+                let _ = WindowChrome.drag_end(state.host)
+            }
+        },
+        .FontStep(delta) => {
+            let next = state.font_size_pt + delta.to_f32()
+            let clamped = if next < 8.0f32 {
+                8.0f32
+            } else if next > 32.0f32 {
+                32.0f32
+            } else {
+                next
+            }
+            if clamped != state.font_size_pt {
+                state.font_size_pt = clamped
+                state.last_view_w = -1.0f32
+                state.last_view_h = -1.0f32
+                save_font_settings(state)
+            }
+        },
+        .FontReset => {
+            state.font_size_pt = 13.0f32
+            state.font_family = ""
+            apply_font_family(mut state)
+            state.last_view_w = -1.0f32
+            state.last_view_h = -1.0f32
+            save_font_settings(state)
+        },
+        .FontFamily(text) => {
+            if text != state.font_family {
+                state.font_family = text
+                apply_font_family(mut state)
+                save_font_settings(state)
+            }
+        },
+        .SettingsTab(tab) => {
+            state.settings_tab = tab
+        },
+        .SettingsEditPlace(index) => {
+            begin_edit_place(mut state, index)
+        },
+        .SettingsDeletePlace(index) => {
+            if index < state.store.places.len() {
+                let id = state.store.places[index].id
+                close_live_id(mut state, id)
+                state.store.delete(id)
+                ensure_selected_live(mut state, .None)
+            }
+        },
+        .SettingsDragStart(index) => {
+            if index < state.store.places.len() {
+                state.settings_drag_id = .Some(state.store.places[index].id)
+                state.settings_drag_start = .Some(index)
+            }
+        },
+        .SettingsDragMove { dy, row_h } => {
+            match state.settings_drag_id {
+                .Some(drag_id) => {
+                    match state.settings_drag_start {
+                        .Some(start) => {
+                            let count = state.store.places.len()
+                            let stride = row_h + 12.0f32
+                            if count > 1u64 && stride > 1.0f32 {
+                                let raw = dy / stride
+                                let delta = if raw >= 0.0f32 { (raw + 0.5f32).to_i64() } else { (raw - 0.5f32).to_i64() }
+                                let wanted = start.to_i64() + delta
+                                let target_i = if wanted < 0i64 {
+                                    0i64
+                                } else if wanted >= (count - 1u64).to_i64() {
+                                    (count - 1u64).to_i64()
+                                } else {
+                                    wanted
+                                }
+                                let target = target_i.to_u64()
+                                let current: Option<u64> = for idx in 0u64..count {
+                                    if state.store.places[idx].id == drag_id { break .Some(idx) }
+                                } else {
+                                    .None
+                                }
+                                match current {
+                                    .Some(cur) => {
+                                        if target != cur && target < count {
+                                            let target_id = state.store.places[target].id
+                                            if target_id != drag_id {
+                                                state.store.move_place(drag_id, target_id)
+                                            }
+                                        }
+                                    },
+                                    .None => (),
+                                }
+                            }
+                        },
+                        .None => (),
+                    }
+                },
+                .None => (),
+            }
+        },
+        .SettingsDragEnd => {
+            state.settings_drag_id = .None
+            state.settings_drag_start = .None
+        },
+        .TabMenuOpen { index, x, y } => {
+            if index < state.store.places.len() {
+                push_overlay(mut state, .TabMenu { index, x, y })
+            }
+        },
+        .TabMenuClose => {
+            match overlay_top(state) {
+                .Some(.TabMenu { .. }) => pop_overlay_cleanup(mut state),
+                _ => (),
+            }
+        },
+        .TabMenuAction { index, action } => {
+            if match overlay_top(state) { .Some(.TabMenu { .. }) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            }
+            if index < state.store.places.len() {
+                if action == 1u8 {
+                    state.store.select_place_at(index)
+                    state.store.reconnect_selected()
+                    ensure_selected_live(mut state, .None)
+                    if overlay_is_none(state) { resume_pane_page(mut state) }
+                } else if action == 2u8 {
+                    begin_new_session_for(mut state, index)
+                } else if action == 3u8 {
+                    state.store.select_place_at(index)
+                    ensure_selected_live(mut state, .None)
+                    push_overlay(mut state, .Routes)
+                } else if action == 4u8 {
+                    begin_edit_place(mut state, index)
+                } else if action == 5u8 {
+                    let id = state.store.places[index].id
+                    close_live_id(mut state, id)
+                    state.store.delete(id)
+                    ensure_selected_live(mut state, .None)
+                    if overlay_is_none(state) { resume_pane_page(mut state) }
+                } else if overlay_is_none(state) {
+                    resume_pane_page(mut state)
+                }
+            } else if overlay_is_none(state) {
+                resume_pane_page(mut state)
+            }
+        },
+        .PaneKey { code, shift, alt, ctrl, super_key, repeat } => {
+            let now_ns = std.sys.Clock.now()
+            if !repeat {
+                match clipboard_chord(code, shift, alt, ctrl, super_key) {
+                    .Some(.Copy) => {
+                        dispatch_pane_input(mut state, ui.terminal.PaneInput.Copy, now_ns)
+                        return
+                    },
+                    .Some(.Paste) => {
+                        match clipboard_read_text(state.host) {
+                            .Some(text) => if text.len > 0u64 {
+                                dispatch_pane_input(mut state, ui.terminal.PaneInput.Paste(text), now_ns)
+                            },
+                            .None => (),
+                        }
+                        return
+                    },
+                    .None => (),
+                }
+            }
+            let mods = pane_mods(shift, alt, ctrl, super_key)
+            let action = if repeat { vt.KeyAction.Repeat } else { vt.KeyAction.Press }
+            let key = match code {
+                .Char(ch) => vt.Key.Char(ch),
+                .Enter => vt.Key.Enter,
+                .Tab => vt.Key.Tab,
+                .Backspace => vt.Key.Backspace,
+                .Escape => vt.Key.Escape,
+                .Space => vt.Key.Char(32u32),
+                .Insert => vt.Key.Insert,
+                .Delete => vt.Key.Delete,
+                .Left => vt.Key.Left,
+                .Right => vt.Key.Right,
+                .Up => vt.Key.Up,
+                .Down => vt.Key.Down,
+                .Home => vt.Key.Home,
+                .End => vt.Key.End,
+                .PageUp => vt.Key.PageUp,
+                .PageDown => vt.Key.PageDown,
+                .F(n) => vt.Key.F(n),
+            }
+            let event = vt.KeyEvent { key, mods, action }
+            dispatch_pane_input(mut state, ui.terminal.PaneInput.Key(event), now_ns)
+        },
+        .PaneText(text) => {
+            let now_ns = std.sys.Clock.now()
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.Commit { text, composed: false, repeat: false },
+                now_ns,
+            )
+        },
+        .PaneFocus(focused) => {
+            let now_ns = std.sys.Clock.now()
+            dispatch_pane_input(mut state, ui.terminal.PaneInput.Focus(focused), now_ns)
+            if focused {
+                state.pane_focused = true
+                state.want_focus_pane = false
+                state.focus_attempts = 0u8
+            } else {
+                state.pane_focused = false
+                if pane_can_focus(state) { state.want_focus_pane = true }
+            }
+        },
+        .PaneComposing { text, caret } => {
+            let now_ns = std.sys.Clock.now()
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.Preedit { text, cursor: caret },
+                now_ns,
+            )
+        },
+        .PanePointerMove { x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let (col, row) = pane_cell(state, x, y)
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.PointerMove {
+                    col,
+                    row,
+                    x_pt: x,
+                    y_pt: y,
+                    mods: pane_mods(shift, alt, ctrl, super_key),
+                },
+                now_ns,
+            )
+        },
+        .PanePointerDown { button, clicks, x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let (col, row) = pane_cell(state, x, y)
+            let kind = if clicks >= 3u32 {
+                ui.terminal.ClickKind.Triple
+            } else if clicks == 2u32 {
+                ui.terminal.ClickKind.Double
+            } else {
+                ui.terminal.ClickKind.Single
+            }
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.PointerDown {
+                    button: vt_button(button),
+                    col,
+                    row,
+                    x_pt: x,
+                    y_pt: y,
+                    clicks: kind,
+                    mods: pane_mods(shift, alt, ctrl, super_key),
+                },
+                now_ns,
+            )
+        },
+        .PanePointerUp { button, x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let (col, row) = pane_cell(state, x, y)
+            dispatch_pane_input(
+                mut state,
+                ui.terminal.PaneInput.PointerUp {
+                    button: vt_button(button),
+                    col,
+                    row,
+                    x_pt: x,
+                    y_pt: y,
+                    mods: pane_mods(shift, alt, ctrl, super_key),
+                },
+                now_ns,
+            )
+        },
+        .PaneWheel { dy, dx: _, precise, x, y, shift, alt, ctrl, super_key } => {
+            let now_ns = std.sys.Clock.now()
+            let metrics = rterm_metrics(state, state.last_view_w, state.last_view_h)
+            let cell_h = if std.f32.is_finite(metrics.cell_h) && metrics.cell_h > 2.0f32 { metrics.cell_h } else { 16.0f32 }
+            let delta_lines = if precise {
+                let total = state.wheel_accum_y + (0.0f32 - dy) / cell_h
+                let whole = std.f32.trunc(total)
+                state.wheel_accum_y = total - whole
+                whole.to_i64()
+            } else if dy.abs() > 0.0001f32 {
+                state.wheel_accum_y = 0.0f32
+                if dy > 0.0f32 { -3i64 } else { 3i64 }
+            } else {
+                0i64
+            }
+            if delta_lines != 0i64 {
+                let (col, row) = pane_cell(state, x, y)
+                dispatch_pane_input(
+                    mut state,
+                    ui.terminal.PaneInput.Scroll {
+                        delta_lines,
+                        mods: pane_mods(shift, alt, ctrl, super_key),
+                        col,
+                        row,
+                        x_pt: x,
+                        y_pt: y,
+                    },
+                    now_ns,
+                )
+            }
+        },
+        .FocusPane => {
+            if pane_can_focus(state) && !state.pane_focused {
+                state.want_focus_pane = true
+            }
+        },
+        .EditorUser(text) => update_editor_field(mut state, 0u8, text),
+        .EditorHost(text) => update_editor_field(mut state, 1u8, text),
+        .EditorSession(text) => update_editor_field(mut state, 2u8, text),
+        .EditorLabel(text) => update_editor_field(mut state, 3u8, text),
+        .EditorFingerprint(text) => update_editor_field(mut state, 4u8, text),
+        .EditorBackend(backend) => {
+            if state.store.editor is .Some(current) {
+                let editor = current.clone()
+                editor.backend = backend
+                if backend == rterm.Backend.Herdr {
+                    editor.session = ""
+                }
+                state.store.editor = .Some(editor)
+            }
+        },
+        .EditorNewRouteHost(text) => {
+            state.new_route_host = std.text.trim(text).clone()
+        },
+        .EditorRouteKind => {
+            state.new_route_kind = next_route_kind(state.new_route_kind)
+        },
+        .EditorAddRoute => {
+            if !state.new_route_host.is_empty() && (state.store.editor is .Some(current)) {
+                let editor = current.clone()
+                let host = state.new_route_host.clone()
+                let route = rterm.route.Route {
+                    kind: state.new_route_kind,
+                    host,
+                    port: .None,
+                    last: false,
+                }
+                editor.routes.push(route)
+                state.new_route_host = ""
+                state.store.editor = .Some(editor)
+            }
+        },
+        .EditorRemoveRoute(index) => {
+            if state.store.editor is .Some(current) {
+                let editor = current.clone()
+                if index < editor.routes.len() {
+                    match try { editor.routes.remove(index)? } {
+                        .Ok(_) => (),
+                        .Err(_) => (),
+                    }
+                    state.store.editor = .Some(editor)
+                }
+            }
+        },
+        .EditorSave => {
+            state.store.save_editor()
+            if match overlay_top(state) { .Some(.Editor) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            }
+            ensure_selected_live(mut state, .None)
+            if overlay_is_none(state) { resume_pane_page(mut state) }
+        },
+        .EditorCancel => {
+            state.store.editor = .None
+            if match overlay_top(state) { .Some(.Editor) => true, _ => false } {
+                pop_overlay_cleanup(mut state)
+            } else {
+                state.new_route_host = ""
+            }
+            if overlay_is_none(state) { resume_pane_page(mut state) }
+        },
+        .NewSessionOpen => {
+            push_overlay(mut state, .NewSession)
+            state.new_session_backend = rterm.Backend.Tmux
+            state.new_session_name = ""
+        },
+        .NewSessionBackend(backend) => {
+            state.new_session_backend = backend
+        },
+        .NewSessionName(text) => {
+            state.new_session_name = std.text.trim(text).clone()
+        },
+        .NewSessionSave => {
+            if match overlay_top(state) { .Some(.NewSession) => true, _ => false } {
+                let _ = drop_top_overlay(mut state)
+            }
+            let name = state.new_session_name.clone()
+            state.new_session_name = ""
+            match state.store.selected_id {
+                .Some(source) => {
+                    let id = state.store.add_session(
+                        source,
+                        state.new_session_backend,
+                        name,
+                    )
+                    let _ = id
+                    ensure_selected_live(mut state, .None)
+                },
+                .None => (),
+            }
+            if overlay_is_none(state) { resume_pane_page(mut state) }
+        },
+        .NewSessionCancel => {
+            match overlay_top(state) {
+                .Some(.NewSession) => pop_overlay_cleanup(mut state),
+                _ => {
+                    state.new_session_name = ""
+                    if overlay_is_none(state) { resume_pane_page(mut state) }
+                },
+            }
+        },
+    }
+}
+
+fn key_code(key: ui.KeyIn) -> KeyCode {
+    match key {
+        .Tab => KeyCode.Tab,
+        .Enter => KeyCode.Enter,
+        .Escape => KeyCode.Escape,
+        .Backspace => KeyCode.Backspace,
+        .Space => KeyCode.Space,
+        .Insert => KeyCode.Insert,
+        .Delete => KeyCode.Delete,
+        .Home => KeyCode.Home,
+        .End => KeyCode.End,
+        .PageUp => KeyCode.PageUp,
+        .PageDown => KeyCode.PageDown,
+        .Left => KeyCode.Left,
+        .Right => KeyCode.Right,
+        .Up => KeyCode.Up,
+        .Down => KeyCode.Down,
+        .F { n } => KeyCode.F(n),
+        .Char { ch } => KeyCode.Char(ch),
+        .Hotkey { id } => KeyCode.Char(id),
+    }
+}
+
+fn pane_input_reply(move e: ui.InputEvent) -> ui.Reply<Msg> {
+    let shift = e.mods.shift
+    let alt = e.mods.opt
+    let (ctrl, super_key) = match ui.terminal.HostPlatform.current() {
+        .MacOs => (e.mods.ctrl, e.mods.cmd),
+        .Other => (e.mods.cmd, e.mods.ctrl),
+    }
+    match e.kind {
+        .Down { button, clicks } => {
+            let code: u8 = match button {
+                .Left => 0u8,
+                .Right => 1u8,
+                .Middle => 2u8,
+            }
+            .Send(Msg.PanePointerDown {
+                button: code,
+                clicks,
+                x: e.x,
+                y: e.y,
+                shift,
+                alt,
+                ctrl,
+                super_key,
+            })
+        },
+        .Up { button } => {
+            let code: u8 = match button {
+                .Left => 0u8,
+                .Right => 1u8,
+                .Middle => 2u8,
+            }
+            .Send(Msg.PanePointerUp {
+                button: code,
+                x: e.x,
+                y: e.y,
+                shift,
+                alt,
+                ctrl,
+                super_key,
+            })
+        },
+        .Move => .Send(Msg.PanePointerMove {
+            x: e.x,
+            y: e.y,
+            shift,
+            alt,
+            ctrl,
+            super_key,
+        }),
+        .Wheel { dy, dx, precise } => .Send(Msg.PaneWheel {
+            dy,
+            dx,
+            precise,
+            x: e.x,
+            y: e.y,
+            shift,
+            alt,
+            ctrl,
+            super_key,
+        }),
+        .Focus => .Send(Msg.PaneFocus(true)),
+        .Blur => .Send(Msg.PaneFocus(false)),
+        .Text { text } => .Send(Msg.PaneText(text)),
+        .Composing { text, caret } => .Send(Msg.PaneComposing { text, caret }),
+        .Key { key, repeat } => {
+            // Let window shortcuts (tab selection, new session, reconnect) win over the
+            // focused terminal's on_input handler, which otherwise receives every key.
+            if !repeat && !alt {
+                match key {
+                    .Char { ch } => {
+                        let is_digit = ch >= 48u32 && ch <= 57u32
+                        if (is_digit || ch == 44u32) && !shift && (e.mods.cmd || e.mods.ctrl) {
+                            return .Pass
+                        }
+                        if (ch == 61u32 || ch == 43u32 || ch == 45u32) && (e.mods.cmd || e.mods.ctrl) {
+                            return .Pass
+                        }
+                        if e.mods.cmd && !e.mods.ctrl {
+                            if !shift && (ch == 110u32 || ch == 114u32) { return .Pass }
+                            if shift && ch == 110u32 { return .Pass }
+                        }
+                    },
+                    _ => (),
+                }
+            }
+            .Send(Msg.PaneKey {
+                code: key_code(key),
+                shift,
+                alt,
+                ctrl,
+                super_key,
+                repeat,
+            })
+        },
+        _ => .Pass,
+    }
+}
+
+fn title_of(place: rterm.place.Place) -> str {
+    let host = place.hostname()
+    let user = place.user
+    let core = if user.is_empty() {
+        host.clone()
+    } else {
+        let out = std.text.with_capacity(user.len() + host.len() + 1u64)
+        out.push(user)
+        out.push("@")
+        out.push(host)
+        out
+    }
+    match place.backend {
+        rterm.Backend.Herdr => std.text.concat(core, ":herdr"),
+        rterm.Backend.Tmux => {
+            let session = place.session ?? ""
+            std.text.concat(std.text.concat(core, ":tmux("), std.text.concat(session, ")"))
+        },
+        rterm.Backend.Screen => {
+            let session = place.session ?? ""
+            std.text.concat(std.text.concat(core, ":screen("), std.text.concat(session, ")"))
+        },
+    }
+}
+
+const HEADER_H: f32 = 30.0
+const HEADER_LINE_H: f32 = 1.0
+const BANNER_H: f32 = 28.0
+const MODAL_W: f32 = 680.0
+const MODAL_H: f32 = 540.0
+
+fn c_bg() -> ui.Color { ui.Color.from_rgb(0x0F1115u32, 1.0) }
+fn c_panel() -> ui.Color { ui.Color.from_rgb(0x181A20u32, 1.0) }
+fn c_input() -> ui.Color { ui.Color.from_rgb(0x101217u32, 1.0) }
+fn c_border() -> ui.Color { ui.Color.from_rgb(0x2A2E38u32, 1.0) }
+fn c_text() -> ui.Color { ui.Color.from_rgb(0xECEEF4u32, 1.0) }
+fn c_muted() -> ui.Color { ui.Color.from_rgb(0x9AA2B1u32, 1.0) }
+fn c_subtle() -> ui.Color { ui.Color.from_rgb(0x6B7280u32, 1.0) }
+fn c_accent() -> ui.Color { ui.Color.from_rgb(0x4F8FF7u32, 1.0) }
+fn c_green() -> ui.Color { ui.Color.from_rgb(0x3DDC97u32, 1.0) }
+fn c_red() -> ui.Color { ui.Color.from_rgb(0xFF5D5Du32, 1.0) }
+fn c_amber() -> ui.Color { ui.Color.from_rgb(0xFFB454u32, 1.0) }
+
+fn backend_index(backend: rterm.Backend) -> u64 {
+    match backend {
+        rterm.Backend.Herdr => 0u64,
+        rterm.Backend.Tmux => 1u64,
+        rterm.Backend.Screen => 2u64,
+    }
+}
+
+fn backend_at(index: u64) -> rterm.Backend {
+    if index == 1u64 {
+        rterm.Backend.Tmux
+    } else if index == 2u64 {
+        rterm.Backend.Screen
+    } else {
+        rterm.Backend.Herdr
+    }
+}
+
+fn backend_hint(backend: rterm.Backend) -> str {
+    match backend {
+        rterm.Backend.Herdr => "Attaches directly to Herdr; no session name.",
+        rterm.Backend.Tmux => "Attaches to a tmux session on that machine.",
+        rterm.Backend.Screen => "Attaches to a screen session on that machine.",
+    }
+}
+
+fn draw_field(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    hint: str,
+    value: str,
+    send: |move str| -> Msg,
+) {
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        color: .Some(c_muted())
+    });
+    let input_st = v.style(ui.Style {
+        bg: .Some(c_input())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+        color: .Some(c_text())
+    });
+    v.col("field_${key}", ui.Box { gap: 4.0, w: .Fill, h: .Hug }, |mut v| {
+        v.text("label_${key}", label, label_st)
+        v.field(key, hint, value, ui.FieldSpec {
+            style: input_st
+            h: .Fixed { pt: 32.0 }
+        }, send)
+    })
+}
+
+fn draw_app_icon(state: RtermUi, mut v: ui.View<Msg>, key: str, size: f32) {
+    if state.icon_image.is_none() {
+        v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size })
+        return
+    }
+    v.image(key, ui.Size { w: size, h: size }, state.icon_image)
+    v.describe_image("rterm")
+}
+
+fn upload_png_icon(host: u64, png: Vec<u8>) -> ui.ImageId needs { ui.WindowHost } {
+    if host == 0u64 || png.len() == 0u64 { return ui.ImageId.none() }
+    let icon_result: Result<image.Image, image.Error> = try {
+        image.decode(png.view_of(), image.Caps.default())?
+    }
+    match icon_result {
+        .Ok(decoded) => {
+            let raw_id = ui.WindowHost.image(host, 0u64, decoded.pixels.view_of(), decoded.w.to_u64(), decoded.h.to_u64())
+            if raw_id != 0u64 {
+                return ui.ImageId { raw: raw_id.to_u32() }
+            }
+            ui.ImageId.none()
+        },
+        .Err(_) => ui.ImageId.none(),
+    }
+}
+
+fn draw_packed_icon(mut v: ui.View<Msg>, key: str, image: ui.ImageId, size: f32) {
+    if image.is_none() {
+        v.spacer(key, .Fixed { pt: size }, .Fixed { pt: size })
+        return
+    }
+    v.image(key, ui.Size { w: size, h: size }, image)
+    v.decorative()
+}
+
+fn icon_action_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    image: ui.ImageId,
+    danger: bool,
+    disabled: bool,
+    side: f32,
+    icon_pt: f32,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.05) } else { c_input() })
+            border_w: 1.0
+            border: .Some(if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.16) } else { c_border() })
+            radius: 6.0
+            opacity: 0.38
+            focus_for: id
+        })
+        v.row(key, ui.Box {
+            style: st
+            w: .Fixed { pt: side }
+            h: .Fixed { pt: side }
+            align: .Center
+            justify: .Center
+        }, |mut v| {
+            draw_packed_icon(mut v, "icon", image, icon_pt)
+        })
+        v.describe(ui.DISABLED, label)
+        return
+    }
+    let bg = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.14) } else { ui.Color.from_rgb(0x222733u32, 1.0) }
+    let hover_bg = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.24) } else { ui.Color.from_rgb(0x2C3342u32, 1.0) }
+    let pressed_bg = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.32) } else { ui.Color.from_rgb(0x1A1F29u32, 1.0) }
+    let border = if danger { ui.Color.srgb(255u8, 93u8, 93u8, 0.38) } else { c_border() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(hover_bg)
+        pressed_bg: .Some(pressed_bg)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 6.0
+        focus_for: id
+    })
+    v.row(key, ui.Box {
+        style: st
+        w: .Fixed { pt: side }
+        h: .Fixed { pt: side }
+        align: .Center
+        justify: .Center
+    }, |mut v| {
+        draw_packed_icon(mut v, "icon", image, icon_pt)
+    })
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn draw_tab(state: RtermUi, mut v: ui.View<Msg>, index: u64) {
+    let place = state.store.places[index]
+    let selected = state.store.selected_id == .Some(place.id)
+    let key = "tab_$index"
+    let id = v.scope_id().child(key)
+    let bg = if selected {
+        ui.Color.srgb(79u8, 143u8, 247u8, 0.16)
+    } else {
+        ui.Color.clear()
+    }
+    let border = if selected { c_accent() } else { ui.Color.clear() }
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06))
+        pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.10))
+        border_w: if selected { 1.0 } else { 0.0 }
+        border: .Some(border)
+        radius: 10.0
+        pad: ui.Insets.xy(8.0, 2.0)
+        focus_for: id
+    })
+    let dot_color = match state.store.tab_state(place.id) {
+        rterm.attach.TabState.Live => c_green(),
+        rterm.attach.TabState.Attaching => c_amber(),
+        rterm.attach.TabState.Failed(_) => c_red(),
+        rterm.attach.TabState.Idle => c_subtle(),
+    }
+    let dot_st = v.style(ui.Style { bg: .Some(dot_color), radius: 3.5 })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(if selected { c_text() } else { c_muted() })
+    })
+    let title = title_of(place)
+    v.row(key, ui.Box {
+        style: st
+        w: .Hug
+        h: .Fixed { pt: 22.0 }
+        gap: 5.0
+        align: .Center
+    }, |mut v| {
+        v.rect("dot", ui.Box {
+            style: dot_st
+            w: .Fixed { pt: 7.0 }
+            h: .Fixed { pt: 7.0 }
+        })
+        v.text("label", title, label_st)
+    })
+    v.on_click(Msg.Select(index))
+    v.on_input(|move e| match e.kind {
+        .Down { button, .. } => {
+            if button is .Right {
+                .Send(Msg.TabMenuOpen { index, x: e.rect.x + e.x, y: e.rect.y + e.y })
+            } else {
+                .Pass
+            }
+        },
+        _ => .Pass,
+    })
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+fn window_control_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    color: u32,
+    move msg: Msg,
+) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.07))
+        pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.12))
+        radius: 7.0
+        focus_for: id
+    })
+    let dot_st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(color, 1.0))
+        radius: 6.0
+    })
+    v.row(key, ui.Box {
+        style: st
+        w: .Fixed { pt: 22.0 }
+        h: .Fixed { pt: 22.0 }
+        align: .Center
+        justify: .Center
+    }, |mut v| {
+        v.rect("dot", ui.Box {
+            style: dot_st
+            w: .Fixed { pt: 12.0 }
+            h: .Fixed { pt: 12.0 }
+        })
+    })
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
+    let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
+    v.col("header_wrap", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+        v.row("header", ui.Box {
+            w: .Fill
+            h: .Fixed { pt: HEADER_H }
+            gap: 5.0
+            align: .Center
+            pad: ui.Insets.xy(6.0, 2.0)
+        }, |mut v| {
+            v.row("window_controls", ui.Box { w: .Hug, h: .Hug, gap: 2.0, align: .Center }, |mut v| {
+                window_control_button(mut v, "win_close", "Close window", 0xFF5F57u32, Msg.WindowClose)
+                window_control_button(mut v, "win_minimize", "Minimize window", 0xFEBC2Eu32, Msg.WindowMinimize)
+                window_control_button(mut v, "win_zoom", "Zoom window", 0x28C840u32, Msg.WindowToggleZoom)
+            })
+            let brand_id = v.scope_id().child("brand")
+            let brand_st = v.style(ui.Style {
+                bg: .Some(ui.Color.clear())
+                hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06))
+                pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.10))
+                radius: 6.0
+                focus_for: brand_id
+            })
+            v.row("brand", ui.Box {
+                style: brand_st
+                w: .Fixed { pt: 24.0 }
+                h: .Fixed { pt: 22.0 }
+                align: .Center
+                justify: .Center
+            }, |mut v| {
+                draw_app_icon(state, mut v, "brand_icon", 18.0)
+            })
+            v.on_click(Msg.OpenSettings)
+            v.describe_click_label("rterm settings")
+            v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center }, |mut v| {
+                let count = state.store.places.len()
+                for index in 0u64..count {
+                    draw_tab(state, mut v, index)
+                }
+            })
+            v.on_input(|move e| match e.kind {
+                .Down { button, clicks } => {
+                    if button is .Left && clicks >= 2u32 {
+                        .Send(Msg.WindowToggleZoom)
+                    } else {
+                        .Pass
+                    }
+                },
+                _ => .Pass,
+            })
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    .Start => .Some(Msg.WindowDragStart),
+                    .Move => .Some(Msg.WindowDragMove),
+                    .End => .Some(Msg.WindowDragEnd),
+                    .Cancel => .Some(Msg.WindowDragEnd),
+                }
+            })
+            ui.kit.button(mut v, "add_tab", "+", secondary, .Dark, Msg.AddPlace)
+        })
+        let line_st = v.style(ui.Style { bg: .Some(c_border()) })
+        v.rect("header_line", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_LINE_H }, style: line_st })
+    })
+}
+
+fn banner_visible(state: RtermUi) -> bool {
+    state.notice is .Some(_) || state.store.catalog_error is .Some(_)
+}
+
+fn draw_banner(state: RtermUi, mut v: ui.View<Msg>) {
+    let text = match state.notice {
+        .Some(value) => value.clone()
+        .None => match state.store.catalog_error {
+            .Some(value) => value.clone()
+            .None => return
+        }
+    }
+    let ghost = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0 }
+    let banner_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(255u8, 180u8, 84u8, 0.12))
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(255u8, 180u8, 84u8, 0.4))
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 1.0)
+    })
+    let text_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_amber())
+    })
+    v.col("banner_wrap", ui.Box { w: .Fill, h: .Fixed { pt: BANNER_H }, pad: ui.Insets.xy(6.0, 1.0) }, |mut v| {
+        v.row("banner", ui.Box { style: banner_st, w: .Fill, h: .Fixed { pt: BANNER_H - 2.0 }, gap: 6.0, align: .Center }, |mut v| {
+            v.text_box("banner_text", text, .Fill, .Hug, text_st)
+            ui.kit.button(mut v, "banner_reveal", "Reveal", ghost, .Dark, Msg.RevealCatalog)
+            ui.kit.button(mut v, "banner_reload", "Reload", ghost, .Dark, Msg.ReloadCatalog)
+            ui.kit.button(mut v, "banner_close", "Dismiss", ghost, .Dark, Msg.CloseNotice)
+        })
+    })
+}
+
+fn centered_card(mut v: ui.View<Msg>, key: str, width: f32, body: |mut ui.View<Msg>| -> ()) {
+    let page_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0B0C0Fu32, 1.0)) })
+    v.col(key, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, style: page_st }, |mut v| {
+        let card_st = v.style(ui.Style {
+            bg: .Some(c_panel())
+            border_w: 1.0
+            border: .Some(c_border())
+            radius: 12.0
+            pad: ui.Insets.all(16.0)
+            shadow_blur: 18.0
+            shadow_dy: 6.0
+            shadow_alpha: 0.3
+        })
+        v.col("card_${key}", ui.Box { style: card_st, w: .Fixed { pt: width }, h: .Hug, gap: 8.0 }, |mut v| {
+            body(mut v)
+        })
+    })
+}
+
+fn draw_progress_card(state: RtermUi, id: std.Uuid, mut v: ui.View<Msg>) {
+    let progress = match state.store.connect_progress(id) {
+        .Some(value) => value
+        .None => return
+    }
+    if !progress.is_visible() {
+        return
+    }
+    let card_st = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(15u8, 17u8, 22u8, 0.94))
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 12.0
+        pad: ui.Insets.all(16.0)
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.4
+    })
+    let head_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_text())
+    })
+    let crumb_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MONO)
+        color: .Some(c_muted())
+    })
+    v.col("progress_card", ui.Box { style: card_st, w: .Fixed { pt: 340.0 }, h: .Hug, gap: 6.0 }, |mut v| {
+        v.text("progress_headline", progress.headline(), head_st)
+        let crumbs = progress.crumbs()
+        if crumbs.len() > 0u64 {
+            v.col("progress_crumbs", ui.Box { w: .Fill, h: .Hug, gap: 0.0 }, |mut v| {
+                for index in 0u64..crumbs.len() {
+                    let key = "crumb_$index"
+                    v.text_box(key, crumbs[index], .Fill, .Fixed { pt: 16.0 }, crumb_st)
+                }
+            })
+        }
+    })
+}
+
+fn draw_pane_area(mut state: RtermUi, mut v: ui.View<Msg>) {
+    let view_w = v.width()
+    let view_h = v.height()
+    let banner_h: f32 = if banner_visible(state) { BANNER_H } else { 0.0 }
+    let pane_h = view_h - HEADER_H - HEADER_LINE_H - banner_h
+    v.col("pane_area", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        let place = match state.store.selected_place() {
+            .Some(value) => value
+            .None => {
+                let title_st = v.style(ui.Style {
+                    font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+                    color: .Some(c_text())
+                })
+                let body_st = v.style(ui.Style {
+                    font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+                    color: .Some(c_muted())
+                })
+                centered_card(mut v, "empty_state", 380.0, |mut v| {
+                    v.text("empty_title", "No places", title_st)
+                    v.text("empty_body", "Add a place to attach later.", body_st)
+                    v.row("empty_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        primary_button(mut v, "empty_add", "+ Add place", false, Msg.AddPlace)
+                    })
+                })
+                return
+            }
+        }
+        let id = place.id
+        let live_matches = match state.live {
+            .Some(entry) => entry.place_id == id
+            .None => false
+        }
+        if live_matches {
+            if (view_w - state.last_view_w).abs() > 0.5f32 || (pane_h - state.last_view_h).abs() > 0.5f32 {
+                state.last_view_w = view_w
+                state.last_view_h = pane_h
+                state.pending_width = view_w
+                state.pending_height = pane_h
+                state.pending_resize = true
+            }
+            v.stack("pane_stack", ui.Box.fill(), |mut v| {
+                if state.live is .Some(entry) {
+                    v.stack("pane_host", ui.Box.fill(), |mut v| {
+                        ui.terminal.view_pane(entry.pane, mut v)
+                        draw_terminal_gap_fill(entry.pane, view_w, pane_h, mut v)
+                    })
+                    v.on_input(|move e| pane_input_reply(move e))
+                }
+                let state_id = id
+                if state.store.connect_progress(state_id) is .Some(progress) {
+                    if progress.is_visible() {
+                        v.col("progress_layer", ui.Box {
+                            w: .Fill
+                            h: .Fill
+                            align: .Center
+                            justify: .Center
+                        }, |mut v| {
+                            draw_progress_card(state, state_id, mut v)
+                        })
+                    }
+                }
+            })
+            return
+        }
+        let title_st = v.style(ui.Style {
+            font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+            color: .Some(c_text())
+        })
+        let body_st = v.style(ui.Style {
+            font: ui.Font.sized(13.0, ui.FACE_REGULAR)
+            color: .Some(c_muted())
+        })
+        let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0 }
+        match state.store.tab_state(id) {
+            .Failed(message) => {
+                centered_card(mut v, "failed_state", 440.0, |mut v| {
+                    v.text("failed_title", "Connection failed", title_st)
+                    v.text("failed_message", message, body_st)
+                    v.row("failed_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        primary_button(mut v, "failed_retry", "Reconnect", false, Msg.Reconnect)
+                        ui.kit.button(mut v, "failed_routes", "Routes", secondary, .Dark, Msg.ToggleRoutes)
+                    })
+                })
+            }
+            .Attaching => {
+                centered_card(mut v, "connecting_state", 380.0, |mut v| {
+                    v.text("connecting_title", "Connecting…", title_st)
+                    draw_progress_card(state, id, mut v)
+                    v.row("connecting_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        ui.kit.button(mut v, "connecting_retry", "Reconnect", secondary, .Dark, Msg.Reconnect)
+                    })
+                })
+            }
+            _ => {
+                centered_card(mut v, "idle_state", 380.0, |mut v| {
+                    v.text("idle_title", "Idle", title_st)
+                    v.text("idle_body", "Click the tab or Reconnect to attach.", body_st)
+                    v.row("idle_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        primary_button(mut v, "idle_connect", "Reconnect", false, Msg.Reconnect)
+                    })
+                })
+            }
+        }
+    })
+}
+
+fn draw_main(mut state: RtermUi, mut v: ui.View<Msg>) {
+    for index in 0u64..9u64 {
+        let ch: u32 = (49u64 + index).to_u32()
+        v.key(.Char { ch }, ui.Mods { cmd: true }, Msg.Select(index))
+        v.key(.Char { ch }, ui.Mods { ctrl: true }, Msg.Select(index))
+    }
+    v.key(.Char { ch: 48u32 }, ui.Mods { cmd: true }, Msg.Select(9u64))
+    v.key(.Char { ch: 48u32 }, ui.Mods { ctrl: true }, Msg.Select(9u64))
+    v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true }, Msg.NewSessionOpen)
+    v.key(.Char { ch: 110u32 }, ui.Mods { cmd: true, shift: true }, Msg.AddPlace)
+    v.key(.Char { ch: 114u32 }, ui.Mods { cmd: true }, Msg.Reconnect)
+    v.key(.Char { ch: 44u32 }, ui.Mods { cmd: true }, Msg.OpenSettings)
+    v.key(.Char { ch: 44u32 }, ui.Mods { ctrl: true }, Msg.OpenSettings)
+    v.key(.Char { ch: 61u32 }, ui.Mods { ctrl: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 61u32 }, ui.Mods { ctrl: true, shift: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 43u32 }, ui.Mods { ctrl: true, shift: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 61u32 }, ui.Mods { cmd: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 43u32 }, ui.Mods { cmd: true, shift: true }, Msg.FontStep(1i64))
+    v.key(.Char { ch: 45u32 }, ui.Mods { ctrl: true }, Msg.FontStep(-1i64))
+    v.key(.Char { ch: 45u32 }, ui.Mods { cmd: true }, Msg.FontStep(-1i64))
+    v.col("main", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+        draw_header(state, mut v)
+        draw_banner(state, mut v)
+        draw_pane_area(mut state, mut v)
+    })
+}
+
+fn primary_button(
+    mut v: ui.View<Msg>,
+    key: str,
+    label: str,
+    disabled: bool,
+    move msg: Msg,
+) {
+    let font = ui.Font.aligned(13.0, ui.FACE_SEMIBOLD, .Center)
+    let pad = ui.Insets.xy(12.0, 5.0)
+    let id = v.scope_id().child(key)
+    if disabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(ui.Color.from_rgb(0x232732u32, 1.0))
+            border_w: 1.0
+            border: .Some(c_border())
+            radius: 7.0
+            pad
+            font
+            color: .Some(c_subtle())
+            focus_for: id
+        })
+        v.row(key, ui.Box { style: st, w: .Hug, h: .Fixed { pt: 30.0 }, align: .Center }, |mut v| {
+            v.describe(ui.DISABLED, "")
+            v.text_box("label", label, .Hug, .Hug, v.style(ui.Style { font, color: .Some(c_subtle()) }))
+        })
+        return
+    }
+    let st = v.style(ui.Style {
+        bg: .Some(c_accent())
+        hover_bg: .Some(ui.Color.from_rgb(0x6BA1FFu32, 1.0))
+        pressed_bg: .Some(ui.Color.from_rgb(0x3D7BE0u32, 1.0))
+        radius: 7.0
+        pad
+        font
+        color: .Some(ui.Color.from_rgb(0xFFFFFFu32, 1.0))
+        focus_for: id
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 30.0 }, st, move msg)
+}
+
+fn overlay_scrim_style(mut v: ui.View<Msg>, alpha: f32, frost: f32) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(ui.Color.srgb(5u8, 8u8, 15u8, alpha))
+        frost
+    })
+}
+
+fn overlay_panel_style(mut v: ui.View<Msg>, radius: f32, pad: ui.Insets) -> ui.StyleId {
+    v.style(ui.Style {
+        overlay: true
+        bg: .Some(ui.Color.srgb(15u8, 20u8, 31u8, 0.96))
+        frost: 0.90
+        border_w: 1.0
+        border: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.12))
+        radius
+        pad
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: 0.45
+    })
+}
+
+fn overlay_backdrop(mut v: ui.View<Msg>, key: str, move on_click: Option<Msg>) {
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    v.rect(key, ui.Box { style: backdrop_st, w: .Fill, h: .Fill })
+    if move on_click is .Some(msg) { v.on_click(move msg) }
+    v.decorative()
+}
+
+fn overlay_back_button(mut v: ui.View<Msg>, key: str, image: ui.ImageId, label: str, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.06))
+        pressed_bg: .Some(ui.Color.srgb(255u8, 255u8, 255u8, 0.10))
+        radius: 6.0
+        focus_for: id
+    })
+    v.row(key, ui.Box {
+        style: st
+        w: .Fixed { pt: 26.0 }
+        h: .Fixed { pt: 26.0 }
+        align: .Center
+        justify: .Center
+    }, |mut v| {
+        draw_packed_icon(mut v, "icon", image, 14.0)
+    })
+    v.on_click(move msg)
+    v.describe_click_label(label)
+}
+
+fn modal_sheet(
+    state: RtermUi,
+    mut v: ui.View<Msg>,
+    key: str,
+    title: str,
+    subtitle: str,
+    move close: Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let scrim_st = overlay_scrim_style(mut v, 0.34f32, 0.90f32)
+    let show_back = state.overlay_stack.len() > 1u64
+    v.stack(key, ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        overlay_backdrop(mut v, "sheet_backdrop", .Some(Msg.OverlayBack))
+        v.col("sheet_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            let panel_st = overlay_panel_style(mut v, 12.0f32, ui.Insets.all(16.0))
+            v.col("panel", ui.Box { style: panel_st, w: .Fixed { pt: MODAL_W }, h: .Fixed { pt: MODAL_H }, gap: 10.0 }, |mut v| {
+                v.key(.Escape, ui.Mods {}, move close)
+                if !title.is_empty() || !subtitle.is_empty() {
+                    let title_st = v.style(ui.Style {
+                        font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
+                        color: .Some(c_text())
+                    })
+                    let sub_st = v.style(ui.Style {
+                        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+                        color: .Some(c_muted())
+                    })
+                    v.row("sheet_head_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                        if show_back {
+                            overlay_back_button(mut v, "sheet_back", state.back_icon_image, "Back", Msg.OverlayBack)
+                        }
+                        v.col("sheet_head", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                            if !title.is_empty() {
+                                v.text("sheet_title", title, title_st)
+                            }
+                            if !subtitle.is_empty() {
+                                v.text("sheet_subtitle", subtitle, sub_st)
+                            }
+                        })
+                    })
+                }
+                body(mut v)
+            })
+        })
+    })
+}
+
+fn draw_editor(state: RtermUi, mut v: ui.View<Msg>) {
+    let editor = match state.store.editor {
+        .Some(value) => value.clone()
+        .None => return
+    }
+    let is_new = editor.origin_id is .None
+    let title = if is_new { "Add place" } else { "Edit place" }
+    let subtitle = if is_new {
+        "Enter a login and one way to reach the machine."
+    } else {
+        "Edit this tab's access and routes."
+    }
+    let input_st = v.style(ui.Style {
+        bg: .Some(c_input())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
+        font: ui.Font.sized(13.0, ui.FACE_MONO)
+        color: .Some(c_text())
+    })
+    let section_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_muted())
+    })
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let warn_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        color: .Some(c_amber())
+    })
+    let route_st = v.style(ui.Style {
+        bg: .Some(c_input())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 6.0
+        pad: ui.Insets.xy(8.0, 5.0)
+    })
+    let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
+    let secondary_sm = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 7.0 }
+    let issue = match editor.backend {
+        rterm.Backend.Herdr => ""
+        rterm.Backend.Tmux => if editor.session.is_empty() { "tmux needs a session name." } else { "" }
+        rterm.Backend.Screen => if editor.session.is_empty() { "screen needs a session name." } else { "" }
+    }
+    let save_disabled = !issue.is_empty()
+    modal_sheet(state, mut v, "editor_modal", title, subtitle, Msg.EditorCancel, |mut v| {
+        v.row("edit_row_top", ui.Box { w: .Fill, h: .Hug, gap: 12.0 }, |mut v| {
+            v.col("edit_col_user", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                draw_field(mut v, "e_user", "User", "empty uses your login", editor.user, { move s => Msg.EditorUser(move s) })
+            })
+            v.col("edit_col_label", ui.Box { w: .Fill, h: .Hug }, |mut v| {
+                draw_field(mut v, "e_label", "Label", "optional; defaults to hostname", editor.label, { move s => Msg.EditorLabel(move s) })
+            })
+        })
+        if is_new {
+            draw_field(mut v, "e_host", "Endpoint", "hostname, IP, SSH alias, or address", editor.host, { move s => Msg.EditorHost(move s) })
+        }
+        v.col("edit_backend_block", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+            v.text("edit_backend_label", "Backend", hint_st)
+            v.row("edit_backend_row", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+                ui.kit.segments(mut v, "edit_backend", ["Herdr", "tmux", "screen"], backend_index(editor.backend), 240.0, .Dark, { i => Msg.EditorBackend(backend_at(i)) })
+                v.text("edit_backend_hint", backend_hint(editor.backend), hint_st)
+            })
+        })
+        if editor.backend != rterm.Backend.Herdr {
+            draw_field(mut v, "e_session", "Session", "session name", editor.session, { move s => Msg.EditorSession(move s) })
+        }
+        draw_field(mut v, "e_fingerprint", "SSH host key fingerprint", "SHA256:… learned on first connect", editor.fingerprint, { move s => Msg.EditorFingerprint(move s) })
+        v.col("routes_section", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+            v.text("routes_header", "ROUTES", section_st)
+            let route_count = editor.routes.len()
+            if route_count == 0u64 {
+                v.text("routes_none", "No saved routes (local place).", hint_st)
+            }
+            for index in 0u64..route_count {
+                let route = editor.routes[index]
+                let kind_label = rterm.route.RouteKind.label(route.kind)
+                let display = route.display()
+                let last = route.last
+                v.row("edit_route_row_$index", ui.Box {
+                    style: route_st
+                    w: .Fill
+                    h: .Hug
+                    gap: 8.0
+                    align: .Center
+                }, |mut v| {
+                    v.text_box("route_kind_$index", kind_label, .Fixed { pt: 64.0 }, .Hug, hint_st)
+                    v.text_box("route_host_$index", display, .Fill, .Hug, v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_MONO)
+                        color: .Some(c_text())
+                    }))
+                    if last {
+                        v.text_box("route_last_$index", "last", .Fixed { pt: 28.0 }, .Hug, v.style(ui.Style {
+                            font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+                            color: .Some(c_green())
+                        }))
+                    }
+                    icon_action_button(mut v, "route_remove_$index", "Remove route", state.delete_icon_image, true, false, 26.0, 14.0, Msg.EditorRemoveRoute(index))
+                })
+            }
+            v.row("edit_new_route_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                let kind_st = rterm.route.RouteKind.label(state.new_route_kind)
+                ui.kit.button(mut v, "edit_new_route_kind", kind_st, secondary_sm, .Dark, Msg.EditorRouteKind)
+                v.field("e_new_route", "host, IP or MagicDNS name", state.new_route_host, ui.FieldSpec {
+                    style: input_st
+                    w: .Fill
+                    h: .Fixed { pt: 32.0 }
+                }, { move s => Msg.EditorNewRouteHost(move s) })
+                ui.kit.button(mut v, "edit_route_add", "Add route", secondary_sm, .Dark, Msg.EditorAddRoute)
+            })
+        })
+        if save_disabled {
+            v.text("edit_issue", issue, warn_st)
+        }
+        v.space()
+        v.row("editor_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            if !is_new {
+                icon_action_button(mut v, "editor_delete", "Delete place", state.delete_icon_image, true, false, 32.0, 16.0, Msg.DeleteSelected)
+            }
+            v.space()
+            ui.kit.button(mut v, "editor_cancel", "Cancel", ghost_sm, .Dark, Msg.EditorCancel)
+            primary_button(mut v, "editor_save", "Save place", save_disabled, Msg.EditorSave)
+        })
+    })
+}
+
+fn draw_new_session(state: RtermUi, mut v: ui.View<Msg>) {
+    let selected = match state.store.selected_place() {
+        .Some(place) => title_of(place)
+        .None => ""
+    }
+    let subtitle = if selected.is_empty() {
+        "Another access to this node"
+    } else {
+        "Another access to ${selected}"
+    }
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let warn_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM)
+        color: .Some(c_amber())
+    })
+    let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
+    let needs_name = state.new_session_backend != rterm.Backend.Herdr
+    let missing_name = needs_name && state.new_session_name.is_empty()
+    modal_sheet(state, mut v, "new_session_modal", "New session", subtitle, Msg.NewSessionCancel, |mut v| {
+        v.col("ns_backend_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("ns_backend_label", "Backend", hint_st)
+            ui.kit.segments(mut v, "ns_backend", ["Herdr", "tmux", "screen"], backend_index(state.new_session_backend), 260.0, .Dark, { i => Msg.NewSessionBackend(backend_at(i)) })
+            v.text("ns_backend_hint", backend_hint(state.new_session_backend), hint_st)
+        })
+        if needs_name {
+            draw_field(mut v, "ns_name", "Session name", "session name", state.new_session_name, { move s => Msg.NewSessionName(move s) })
+            if missing_name {
+                v.text("ns_issue", "Enter a session name to continue.", warn_st)
+            }
+        }
+        v.space()
+        v.row("new_session_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            v.space()
+            ui.kit.button(mut v, "ns_cancel", "Cancel", ghost_sm, .Dark, Msg.NewSessionCancel)
+            primary_button(mut v, "ns_save", "Open session", missing_name, Msg.NewSessionSave)
+        })
+    })
+}
+
+fn draw_routes(state: RtermUi, mut v: ui.View<Msg>) {
+    let place = match state.store.selected_place() {
+        .Some(value) => value
+        .None => return
+    }
+    let subtitle = title_of(place)
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let row_st = v.style(ui.Style {
+        bg: .Some(c_input())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 9.0
+        pad: ui.Insets.xy(12.0, 8.0)
+    })
+    let secondary_sm = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 7.0 }
+    let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
+    modal_sheet(state, mut v, "routes_modal", "Routes", subtitle, Msg.ToggleRoutes, |mut v| {
+        let count = place.routes.len()
+        if count == 0u64 {
+            v.text("routes_none", "No saved routes (local place).", hint_st)
+        }
+        for index in 0u64..count {
+            let route = place.routes[index]
+            let host = route.display()
+            let kind_label = rterm.route.RouteKind.label(route.kind)
+            let meta = if route.last {
+                "${kind_label} · last used".clone()
+            } else {
+                kind_label.clone()
+            }
+            v.row("route_row_$index", ui.Box {
+                style: row_st
+                w: .Fill
+                h: .Hug
+                gap: 10.0
+                align: .Center
+            }, |mut v| {
+                v.col("route_info_$index", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                    v.text("route_host_$index", host, v.style(ui.Style {
+                        font: ui.Font.sized(13.0, ui.FACE_MONO)
+                        color: .Some(c_text())
+                    }))
+                    v.text("route_meta_$index", meta, v.style(ui.Style {
+                        font: ui.Font.sized(11.5, ui.FACE_REGULAR)
+                        color: .Some(if route.last { c_green() } else { c_muted() })
+                    }))
+                })
+                ui.kit.button(mut v, "use_route_$index", "Use route", secondary_sm, .Dark, Msg.UseRoute(index))
+            })
+        }
+        v.space()
+        v.row("routes_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            v.space()
+            ui.kit.button(mut v, "routes_close", "Close", ghost_sm, .Dark, Msg.ToggleRoutes)
+        })
+    })
+}
+
+fn session_meta(place: rterm.place.Place) -> str {
+    let backend = match place.backend {
+        rterm.Backend.Herdr => "Herdr"
+        rterm.Backend.Tmux => "tmux"
+        rterm.Backend.Screen => "screen"
+    }
+    let endpoint = place.endpoint_host()
+    let where = if endpoint.is_empty() { "local" } else { endpoint.clone() }
+    let session = place.session ?? ""
+    if session.is_empty() {
+        "${backend} · ${where}".clone()
+    } else {
+        "${backend}(${session}) · ${where}".clone()
+    }
+}
+
+fn draw_settings_sessions(state: RtermUi, mut v: ui.View<Msg>) {
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let meta_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR)
+        color: .Some(c_subtle())
+    })
+    let label_st = v.style(ui.Style {
+        font: ui.Font.sized(13.0, ui.FACE_MEDIUM)
+        color: .Some(c_text())
+    })
+    let num_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+        color: .Some(c_subtle())
+    })
+    v.row("settings_sessions_bar", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+        v.col("settings_sessions_copy", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("settings_sessions_title", "Sessions", label_st)
+            v.text("settings_sessions_hint", "Click to open · swipe to reorder · icons edit or delete", hint_st)
+        })
+        ui.kit.button(mut v, "settings_add", "+ Add session", ui.kit.ButtonStyle {
+            kind: .Primary
+            size: .Sm
+            radius: 7.0
+        }, .Dark, Msg.AddPlace)
+    })
+    let count = state.store.places.len()
+    if count == 0u64 {
+        v.text("settings_sessions_empty", "No sessions yet. Use + Add session to create one.", hint_st)
+        return
+    }
+    let scroll_st = v.style(ui.Style { clip_children: true })
+    v.scroll("settings_sessions_scroll", ui.Box { style: scroll_st, w: .Fill, h: .Fill, gap: 12.0 }, |mut v| {
+        for index in 0u64..count {
+            let place = state.store.places[index]
+            let selected = state.store.selected_id == .Some(place.id)
+            let dragging = match state.settings_drag_id {
+                .Some(id) => id == place.id,
+                .None => false,
+            }
+            let row_st = v.style(ui.Style {
+                bg: .Some(if dragging {
+                    ui.Color.from_rgb(0x243A5Eu32, 1.0)
+                } else if selected {
+                    ui.Color.from_rgb(0x1B2B47u32, 1.0)
+                } else {
+                    c_input()
+                })
+                border_w: 1.0
+                border: .Some(if dragging || selected { c_accent() } else { c_border() })
+                radius: 8.0
+                pad: ui.Insets.xy(8.0, 6.0)
+            })
+            v.row("settings_row_${place.id.text()}", ui.Box {
+                style: row_st
+                w: .Fill
+                h: .Hug
+                gap: 8.0
+                align: .Center
+            }, |mut v| {
+                v.text_box("settings_num_$index", "${index + 1u64}", .Fixed { pt: 22.0 }, .Hug, num_st)
+                v.col("settings_info_$index", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+                    v.text_box("settings_label_$index", title_of(place), .Fill, .Hug, label_st)
+                    v.text_box("settings_meta_$index", session_meta(place), .Fill, .Hug, meta_st)
+                })
+                icon_action_button(mut v, "settings_edit_$index", "Edit session", state.edit_icon_image, false, false, 26.0, 14.0, Msg.SettingsEditPlace(index))
+                icon_action_button(mut v, "settings_delete_$index", "Delete session", state.delete_icon_image, true, false, 26.0, 14.0, Msg.SettingsDeletePlace(index))
+            })
+            v.on_click(Msg.Select(index))
+            v.on_drag(|ev: ui.DragEvent| -> Option<Msg> {
+                match ev.kind {
+                    .Start => .Some(Msg.SettingsDragStart(index)),
+                    .Move => .Some(Msg.SettingsDragMove { dy: ev.dy, row_h: ev.rect.h }),
+                    .End => .Some(Msg.SettingsDragEnd),
+                    .Cancel => .Some(Msg.SettingsDragEnd),
+                }
+            })
+            v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+        }
+    })
+}
+
+fn draw_settings_font(state: RtermUi, mut v: ui.View<Msg>) {
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let section_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_muted())
+    })
+    let value_st = v.style(ui.Style {
+        font: ui.Font.sized(14.0, ui.FACE_MONO)
+        color: .Some(c_text())
+    })
+    let secondary_md = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0 }
+    let ghost_md = ui.kit.ButtonStyle { kind: .Ghost, size: .Md, radius: 8.0 }
+    let preview_st = v.style(ui.Style {
+        bg: .Some(c_input())
+        border_w: 1.0
+        border: .Some(c_border())
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let preview_text_st = v.style(ui.Style {
+        font: ui.Font.sized(state.font_size_pt, ui.FACE_MONO)
+        color: .Some(c_text())
+    })
+    v.col("font_body", ui.Box { w: .Fill, h: .Fill, gap: 14.0 }, |mut v| {
+        v.col("font_size_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("font_size_label", "FONT SIZE", section_st)
+            v.row("font_size_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                ui.kit.button(mut v, "font_smaller", "A−", secondary_md, .Dark, Msg.FontStep(-1i64))
+                v.text_box("font_size_value", "${state.font_size_pt.to_i64()} pt", .Fixed { pt: 54.0 }, .Hug, value_st)
+                ui.kit.button(mut v, "font_bigger", "A+", secondary_md, .Dark, Msg.FontStep(1i64))
+                v.space()
+                ui.kit.button(mut v, "font_reset", "Reset", ghost_md, .Dark, Msg.FontReset)
+            })
+            v.text("font_size_hint", "Ctrl+= and Ctrl+- (or ⌘ on macOS) resize the terminal font anywhere.", hint_st)
+        })
+        v.col("font_family_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            draw_field(mut v, "font_family", "Monospace family", "empty = system mono (e.g. SF Mono, Menlo, JetBrains Mono)", state.font_family, { move s => Msg.FontFamily(move s) })
+            v.row("font_family_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                ui.kit.button(mut v, "font_family_system", "Use system mono", secondary_md, .Dark, Msg.FontFamily(""))
+                v.text("font_family_note", "Changes apply live to the terminal and mono UI text.", hint_st)
+            })
+        })
+        v.col("font_preview_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            v.text("font_preview_label", "PREVIEW", section_st)
+            v.col("font_preview_box", ui.Box { style: preview_st, w: .Fill, h: .Hug }, |mut v| {
+                v.text_box("font_preview_text", "The quick brown fox · 0123456789 · ~!@#$%^&*()", .Fill, .Hug, preview_text_st)
+            })
+        })
+    })
+}
+
+fn draw_settings_about(state: RtermUi, mut v: ui.View<Msg>) {
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_text())
+    })
+    let hint_st = v.style(ui.Style {
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR)
+        color: .Some(c_muted())
+    })
+    let mono_st = v.style(ui.Style {
+        font: ui.Font.sized(11.5, ui.FACE_MONO)
+        color: .Some(c_muted())
+    })
+    let section_st = v.style(ui.Style {
+        font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_muted())
+    })
+    let secondary_md = ui.kit.ButtonStyle { kind: .Secondary, size: .Md, radius: 8.0 }
+    let danger_md = ui.kit.ButtonStyle { kind: .Danger, size: .Md, radius: 8.0 }
+    v.row("about_head", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Center }, |mut v| {
+        draw_app_icon(state, mut v, "about_icon", 56.0)
+        v.col("about_copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }, |mut v| {
+            v.text("about_title", "rterm", title_st)
+            v.text("about_body", "Desktop supervisor for detachable herdr, tmux, and screen sessions.", hint_st)
+            v.text_box("about_catalog", "Catalog: ${state.store.places_directory()}", .Fill, .Hug, mono_st)
+        })
+    })
+    let line_st = v.style(ui.Style { bg: .Some(c_border()) })
+    v.rect("about_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
+    v.col("about_actions_block", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+        v.text("about_actions_label", "CATALOG", section_st)
+        v.row("about_actions", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            ui.kit.button(mut v, "about_reveal", "Reveal catalog", secondary_md, .Dark, Msg.RevealCatalog)
+            ui.kit.button(mut v, "about_reload", "Reload catalog", secondary_md, .Dark, Msg.ReloadCatalog)
+            v.space()
+            ui.kit.button(mut v, "about_sleep", "Sleep all sessions", danger_md, .Dark, Msg.Sleep)
+        })
+    })
+    v.col("about_keys_block", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+        v.text("about_keys_label", "SHORTCUTS", section_st)
+        v.text("about_keys_1", "⌘/Ctrl+1…0 switches tabs  ·  ⌘/Ctrl+N new session  ·  ⌘/Ctrl+R reconnect", hint_st)
+        v.text("about_keys_2", "Ctrl+= / Ctrl+- resizes the font  ·  ⌘/Ctrl+, opens settings", hint_st)
+        v.text("about_keys_3", "Right-click a tab for its actions  ·  Catalog files are plain .rterm-place files on disk.", hint_st)
+    })
+}
+
+fn draw_settings(state: RtermUi, mut v: ui.View<Msg>) {
+    let scrim_st = overlay_scrim_style(mut v, 0.36f32, 0.90f32)
+    let title_st = v.style(ui.Style {
+        font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        color: .Some(c_text())
+    })
+    let ghost_sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 7.0 }
+    v.stack("settings_layer", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        overlay_backdrop(mut v, "settings_backdrop", .Some(Msg.CloseSettings))
+        v.key(.Escape, ui.Mods {}, Msg.CloseSettings)
+        v.col("settings_center", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            let panel_st = overlay_panel_style(mut v, 14.0f32, ui.Insets.all(18.0))
+            v.col("settings_panel", ui.Box {
+                style: panel_st
+                w: .Fixed { pt: MODAL_W }
+                h: .Fixed { pt: MODAL_H }
+                gap: 12.0
+            }, |mut v| {
+                v.row("settings_head", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                    if state.overlay_stack.len() > 1u64 {
+                        overlay_back_button(mut v, "settings_back", state.back_icon_image, "Back", Msg.OverlayBack)
+                    } else {
+                        draw_app_icon(state, mut v, "settings_icon", 22.0)
+                    }
+                    v.text("settings_title", "Settings", title_st)
+                    v.spacer("settings_gap", .Fixed { pt: 6.0 }, .Fill)
+                    ui.kit.segments(mut v, "settings_tabs", ["Sessions", "Font", "About"], state.settings_tab.to_u64(), 324.0, .Dark, { i => Msg.SettingsTab(i.to_u8()) })
+                    v.space()
+                    ui.kit.button(mut v, "settings_done", "Done", ghost_sm, .Dark, Msg.CloseSettings)
+                })
+                let line_st = v.style(ui.Style { bg: .Some(c_border()) })
+                v.rect("settings_line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: line_st })
+                if state.settings_tab == 0u8 {
+                    draw_settings_sessions(state, mut v)
+                } else if state.settings_tab == 1u8 {
+                    draw_settings_font(state, mut v)
+                } else {
+                    draw_settings_about(state, mut v)
+                }
+            })
+        })
+    })
+}
+
+fn draw_tab_menu(state: RtermUi, mut v: ui.View<Msg>) {
+    let (index, menu_x, menu_y) = match overlay_top(state) {
+        .Some(.TabMenu { index, x, y }) => {
+            if index < state.store.places.len() { (index, x, y) } else { return }
+        },
+        _ => return,
+    }
+    let place = state.store.places[index]
+    let title = title_of(place)
+    let scrim_st = overlay_scrim_style(mut v, 0.26f32, 0.90f32)
+    let vw = v.width()
+    let vh = v.height()
+    let px = std.f32.min(
+        std.f32.max(menu_x - 10.0f32, 8.0f32),
+        std.f32.max(8.0f32, vw - 248.0f32),
+    )
+    let py = std.f32.min(
+        std.f32.max(menu_y + 4.0f32, 8.0f32),
+        std.f32.max(8.0f32, vh - 260.0f32),
+    )
+    let menu_pad = ui.Insets { left: px, top: py, right: 0.0, bottom: 0.0 }
+    v.stack("tab_menu_layer", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        overlay_backdrop(mut v, "tab_menu_backdrop", .Some(Msg.TabMenuClose))
+        v.key(.Escape, ui.Mods {}, Msg.TabMenuClose)
+        v.col("tab_menu_place", ui.Box {
+            w: .Fill
+            h: .Fill
+            pad: menu_pad
+        }, |mut v| {
+            let panel_st = overlay_panel_style(mut v, 10.0f32, ui.Insets.all(6.0))
+            v.col("tab_menu", ui.Box {
+                style: panel_st
+                w: .Fixed { pt: 232.0 }
+                h: .Hug
+                gap: 2.0
+            }, |mut v| {
+                let head_st = v.style(ui.Style {
+                    font: ui.Font.sized(11.0, ui.FACE_MEDIUM)
+                    color: .Some(c_muted())
+                    pad: ui.Insets.xy(6.0, 4.0)
+                })
+                v.text_box("tab_menu_title", title, .Fill, .Fixed { pt: 24.0 }, head_st)
+                let item = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm, radius: 6.0, fill: true }
+                let danger = ui.kit.ButtonStyle { kind: .Danger, size: .Sm, radius: 6.0, fill: true }
+                ui.kit.button(mut v, "tm_reconnect", "Reconnect", item, .Dark, Msg.TabMenuAction { index, action: 1u8 })
+                ui.kit.button(mut v, "tm_new_session", "New session", item, .Dark, Msg.TabMenuAction { index, action: 2u8 })
+                ui.kit.button(mut v, "tm_routes", "Routes", item, .Dark, Msg.TabMenuAction { index, action: 3u8 })
+                ui.kit.button(mut v, "tm_edit", "Edit session", item, .Dark, Msg.TabMenuAction { index, action: 4u8 })
+                ui.kit.button(mut v, "tm_delete", "Delete session", danger, .Dark, Msg.TabMenuAction { index, action: 5u8 })
+                ui.kit.button(mut v, "tm_close", "Close", item, .Dark, Msg.TabMenuClose)
+            })
+        })
+    })
+}
+
+pub fn draw_ui(mut state: RtermUi, mut v: ui.View<Msg>) {
+    let root_st = v.style(ui.Style { bg: .Some(c_bg()) })
+    v.stack("root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
+        draw_main(mut state, mut v)
+        match overlay_top(state) {
+            .Some(.Editor) => {
+                if state.store.editor is .Some(_) { draw_editor(state, mut v) }
+            },
+            .Some(.NewSession) => draw_new_session(state, mut v),
+            .Some(.Routes) => draw_routes(state, mut v),
+            .Some(.Settings) => draw_settings(state, mut v),
+            .Some(.TabMenu { .. }) => draw_tab_menu(state, mut v),
+            .None => (),
+        }
+    })
+}
+
+pub fn start_ui(move store: rterm.store.AppStore) -> u64 needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let state = RtermUi.new(move store)
+    load_font_settings(mut state)
+    ensure_selected_live(mut state, .None)
+    let i = 0u64
+    while i < 12u64 {
+        std.time.sleep(std.time.millis(15i64))
+        let _ = poll_live(mut state)
+        i = i + 1u64
+        let has_output = match state.live {
+            .Some(entry) => entry.saw_output,
+            .None => true,
+        }
+        if has_output {
+            break
+        }
+    }
+    let boxed: Result<u64, RtermUi> = std.hot.try_box_new<RtermUi>(move state)
+    let handle = match boxed {
+        .Ok(value) => value,
+        .Err(returned) => {
+            discard_ui(move returned)
+            return 0u64
+        },
+    }
+    handle
+}
+
+pub fn draw_handle(h: u64, mut v: ui.View<Msg>) {
+    let state = std.hot.box_take<RtermUi>(h)
+    draw_ui(mut state, mut v)
+    std.hot.box_put<RtermUi>(h, move state)
+}
+
+fn shell_runner(_handle: u64, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window(ui.app.MAIN, "rterm", 1100.0, 720.0)
+}
+
+fn poll_background(handle: u64) -> bool needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let state = std.hot.box_take<RtermUi>(handle)
+    let changed = poll_live(mut state)
+    let now_ns = std.sys.Clock.now()
+    let changed = if now_ns >= state.last_fs_poll_ns && now_ns - state.last_fs_poll_ns >= 500_000_000u64 {
+        state.last_fs_poll_ns = now_ns
+        if state.store.poll_fs() { true } else { changed }
+    } else {
+        changed
+    }
+    std.hot.box_put<RtermUi>(handle, move state)
+    changed
+}
+
+fn draw_runner(_id: ui.app.Main, handle: u64, mut v: ui.View<Msg>) {
+    draw_handle(handle, mut v)
+}
+
+fn on_runner(
+    mut handle: u64,
+    move m: Msg,
+    mut cmds: ui.Cmds<Msg>,
+) needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    WindowChrome,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let state = std.hot.box_take<RtermUi>(handle)
+    on_ui(mut state, move m)
+    let should_focus = state.want_focus_pane && pane_can_focus(state)
+    if should_focus {
+        if state.focus_attempts < 40u8 {
+            state.focus_attempts += 1u8
+            cmds.after(std.time.millis(40i64), Msg.FocusPane)
+        }
+    }
+    std.hot.box_put<RtermUi>(handle, move state)
+    if should_focus {
+        cmds.focus(pane_focus_id())
+    }
+}
+
+pub fn run_ui(handle: u64) -> u8 needs {
+    pty.PtySys,
+    std.os.Libc,
+    ui.terminal.KittyTransferSys,
+    ui.WindowHost,
+    WindowChrome,
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Process,
+    std.sys.Random,
+    std.sys.Clock,
+} {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(16u64)
+    let state = handle
+    let opened = false
+    let pacer = FramePacer.idle()
+    while true {
+        let changed = poll_background(handle)
+        let now_ns = std.sys.Clock.now()
+        let probe = std.hot.box_take<RtermUi>(handle)
+        let last_output_ns = probe.last_output_ns
+        std.hot.box_put<RtermUi>(handle, move probe)
+        let (next_pacer, due, wait_ms) = pacer.observe(changed, now_ns, last_output_ns)
+        pacer = move next_pacer
+        if due {
+            r.invalidate(ui.app.MAIN)
+        }
+        r.set_idle_wait_ms(wait_ms)
+        if !r.next(mut state, shell_runner, draw_runner, on_runner) {
+            break
+        }
+        if !opened {
+            if !r.is_open(ui.app.MAIN) {
+                return 2u8
+            }
+            opened = true
+            // Use the host's real monospace advance and line metrics so cursor,
+            // selection and cell positions line up with the rendered glyphs.
+            let host = r.window_handle(ui.app.MAIN)
+            if host != 0u64 {
+                let sample_w = ui.WindowHost.measure_text(
+                    host,
+                    b"MMMMMMMMMM",
+                    13.0f32,
+                    ui.FACE_MONO.to_u64(),
+                    b"",
+                )
+                let slots: [f32; 4] = [0.0; 4]
+                let got = ui.WindowHost.font_metrics(host, 13.0f32, ui.FACE_MONO.to_u64(), mut slots)
+                let state_box = std.hot.box_take<RtermUi>(handle)
+                if std.f32.is_finite(sample_w) && sample_w > 10.0f32 {
+                    state_box.font_cell_w = sample_w / 10.0f32
+                    state_box.font_measured = true
+                }
+                if got == 4u64 && std.f32.is_finite(slots[0u64]) && slots[0u64] > 1.0f32 {
+                    state_box.font_ascent = slots[0u64]
+                    state_box.font_descent = if std.f32.is_finite(slots[1u64]) && slots[1u64] > 0.5f32 { slots[1u64] } else { 4.0f32 }
+                    state_box.font_measured = true
+                }
+                if state_box.font_measured {
+                    state_box.last_view_w = -1.0f32
+                    state_box.last_view_h = -1.0f32
+                }
+                state_box.host = host
+                if !state_box.font_family.is_empty() {
+                    apply_font_family(mut state_box)
+                }
+                std.hot.box_put<RtermUi>(handle, move state_box)
+            }
+            // Decode the embedded app icon and UI icon pack and upload them to the host.
+            let state_box = std.hot.box_take<RtermUi>(handle)
+            state_box.icon_image = upload_png_icon(host, icon_png_bytes())
+            state_box.edit_icon_image = upload_png_icon(host, edit_icon_png_bytes())
+            state_box.delete_icon_image = upload_png_icon(host, delete_icon_png_bytes())
+            state_box.back_icon_image = upload_png_icon(host, back_icon_png_bytes())
+            std.hot.box_put<RtermUi>(handle, move state_box)
+            // Put keyboard focus into the terminal as soon as the window is laid out.
+            let _ = r.send(mut state, ui.app.MAIN, Msg.FocusPane, on_runner)
+            r.invalidate(ui.app.MAIN)
+        }
+    }
+    0u8
+}
+
+pub fn finish_ui(handle: u64) needs { pty.PtySys, std.os.Libc } {
+    let state = std.hot.box_into_inner<RtermUi>(handle)
+    discard_ui(move state)
+}

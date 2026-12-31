@@ -1,0 +1,131 @@
+/// Filesystem locations and small host helpers.
+namespace rterm.paths
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("HOME") {
+        .Some(value) => value,
+        .None => "/",
+    }
+}
+
+pub fn login_name() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("USER") {
+        .Some(value) => value,
+        .None => match std.sys.Env.var_non_empty("LOGNAME") {
+            .Some(value) => value,
+            .None => "user",
+        },
+    }
+}
+
+pub fn join(base: str, child: str) -> str {
+    std.path.join_in(std.path.host_flavor(), base, child)
+}
+
+pub fn parent(path: str) -> Option<str> {
+    match std.path.parent_view_in(std.path.host_flavor(), path) {
+        .Some(view) => .Some(std.text.concat(view, "")),
+        .None => .None,
+    }
+}
+
+pub fn file_name(path: str) -> Option<str> {
+    match std.path.file_name_view_in(std.path.host_flavor(), path) {
+        .Some(view) => .Some(std.text.concat(view, "")),
+        .None => .None,
+    }
+}
+
+pub fn extension(path: str) -> Option<str> {
+    match std.path.extension_view_in(std.path.host_flavor(), path) {
+        .Some(view) => .Some(std.text.concat(view, "")),
+        .None => .None,
+    }
+}
+
+pub fn places_directory() -> str needs { std.sys.Env } {
+    join(join(home_dir(), "Documents"), "rterm")
+}
+
+pub fn caches_directory() -> str needs { std.sys.Env } {
+    if std.os.target() is .MacOs {
+        join(join(join(home_dir(), "Library"), "Caches"), "rterm")
+    } else {
+        let root: str = match std.sys.Env.var_non_empty("XDG_CACHE_HOME") {
+            .Some(value) => value,
+            .None => join(home_dir(), ".cache"),
+        }
+        join(root, "rterm")
+    }
+}
+
+pub fn app_support_directory() -> str needs { std.sys.Env } {
+    if std.os.target() is .MacOs {
+        join(
+            join(join(home_dir(), "Library"), "Application Support"),
+            "rterm",
+        )
+    } else {
+        let root: str = match std.sys.Env.var_non_empty("XDG_DATA_HOME") {
+            .Some(value) => value,
+            .None => join(join(home_dir(), ".local"), "share"),
+        }
+        join(root, "rterm")
+    }
+}
+
+pub fn legacy_places_file() -> str needs { std.sys.Env } {
+    join(app_support_directory(), "places.toml")
+}
+
+pub fn temp_directory() -> str needs { std.sys.Env } {
+    match std.sys.Env.var_non_empty("TMPDIR") {
+        .Some(value) => value,
+        .None => "/tmp",
+    }
+}
+
+pub fn verbose_log_path(place_id: str, generation: u32) -> str needs { std.sys.Env } {
+    let name = std.text.concat("rterm-ssh-", place_id)
+    let name2 = std.text.concat(name, "-")
+    let name3 = std.text.concat(name2, "$generation")
+    join(temp_directory(), std.text.concat(name3, ".log"))
+}
+
+/// Opens a directory in the host file manager, detached from this process.
+pub fn open_directory(path: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let program: str = if std.os.target() is .MacOs {
+        "open"
+    } else if std.os.target() is .Windows {
+        "explorer"
+    } else {
+        "xdg-open"
+    }
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, path)
+    let result: Result<std.sys.IoChild, std.sys.IoError> = try std.sys.spawn_io(
+        cmd,
+        std.sys.SpawnOptions {
+            stdin: .Null,
+            stdout: .Null,
+            stderr: .Null,
+            own_group: true,
+            reset_sigpipe: false,
+            detached: true,
+        },
+    )
+    match result {
+        .Ok(child) => {
+            let detached: Result<u32, std.sys.IoDetachError> = std.sys.IoChild.detach(move child)
+            match move detached {
+                .Ok(_) => true,
+                .Err(err) => {
+                    let std.sys.IoDetachError { child, error: _ } = err
+                    std.sys.IoChild.abort(move child)
+                    false
+                },
+            }
+        },
+        .Err(_) => false,
+    }
+}

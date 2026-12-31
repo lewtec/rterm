@@ -1,0 +1,89 @@
+namespace rterm.catalog
+
+fn test_env() -> std.sys.EnvMap {
+    try {
+        let m = std.sys.EnvMap.empty()
+        let m = m.set("HOME", "/home/ada")?
+        m.set("USER", "ada")?
+    } catch {
+        std.Malformed { .. } => std.sys.EnvMap.empty(),
+    }
+}
+
+test "loads legacy toml without touching it" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Fixed } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-cat")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let toml_path = rterm.paths.join(base, "places.toml")
+        let places: Vec<rterm.place.Place> = Vec.new()
+        places.push(rterm.place.Place {
+            id: std.Uuid.parse("11111111-1111-1111-1111-111111111111")?,
+            user: "ada",
+            backend: rterm.Backend.Herdr,
+            session: .None,
+            label: .None,
+            routes: {
+                let routes: Vec<rterm.route.Route> = Vec.new()
+                routes.push(rterm.route.Route.direct("riverwood"))
+                routes
+            },
+            fingerprint: .None,
+        })
+        let text = rterm.codec.encode(rterm.codec.CatalogDocument { version: 1i64, places })
+        std.sys.write_text(toml_path, text)?
+        let io = CatalogIo.from_legacy_file(toml_path)
+        let loaded = io.load()?
+        assert loaded.places.len() == 1u64
+        assert loaded.places[0].endpoint_host() == "riverwood"
+        assert (std.sys.Fs.exists(toml_path) ?? false)
+        let places_dir = rterm.paths.join(base, "places")
+        let entries = std.sys.Fs.list(places_dir)?
+        assert entries.len() == 0u64
+    }
+}
+
+test "save preserves tab order and renumbers prefixes" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-cat")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let directory = rterm.paths.join(base, "places")
+        let io = CatalogIo.with_parts(directory, rterm.paths.join(base, "missing.toml"))
+        let first = rterm.place.Place.new("ada", "remote.example", rterm.Backend.Herdr, .None)
+        let second = rterm.place.Place.new("ada", "riverwood", rterm.Backend.Tmux, .Some("foo"))
+        let third = rterm.place.Place.new("ada", "riften", rterm.Backend.Herdr, .None)
+        let places: Vec<rterm.place.Place> = Vec.new()
+        places.push(first.clone())
+        places.push(second.clone())
+        places.push(third.clone())
+        io.save(rterm.codec.CatalogDocument { version: 3i64, places: places.clone() })?
+        let loaded = io.load()?
+        assert loaded.places.len() == 3u64
+        assert loaded.places[0].id == first.id
+        assert loaded.places[1].id == second.id
+        assert loaded.places[2].id == third.id
+        let reordered: Vec<rterm.place.Place> = Vec.new()
+        reordered.push(second.clone())
+        reordered.push(third.clone())
+        reordered.push(first.clone())
+        io.save(rterm.codec.CatalogDocument { version: 3i64, places: reordered })?
+        let loaded2 = io.load()?
+        assert loaded2.places[0].id == second.id
+        assert loaded2.places[1].id == third.id
+        assert loaded2.places[2].id == first.id
+        assert std.sys.Fs.exists(rterm.paths.join(directory, rterm.place.file_name(0u64, second))) ?? false
+    }
+}
+
+test "pending place reads and removes file" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Fixed } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-cat")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let pending = rterm.paths.join(base, "pending-place")
+        write_pending("ada@remote.example:herdr", pending)
+        assert take_pending(pending) == .Some("ada@remote.example:herdr")
+        assert take_pending(pending) == .None
+    }
+}

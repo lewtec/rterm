@@ -1,0 +1,284 @@
+namespace rterm.store
+
+fn test_env() -> std.sys.EnvMap {
+    try {
+        let m = std.sys.EnvMap.empty()
+        let m = m.set("HOME", "/home/ada")?
+        let m = m.set("USER", "ada")?
+        m.set("SHELL", "/bin/zsh")?
+    } catch {
+        std.Malformed { .. } => std.sys.EnvMap.empty(),
+    }
+}
+
+fn test_store(base: str) -> AppStore needs {
+    std.sys.Fs,
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let directory = rterm.paths.join(base, "places")
+    let legacy = rterm.paths.join(base, "places.toml")
+    AppStore.new(rterm.catalog.CatalogIo.with_parts(directory, legacy))
+}
+
+fn pinned(user: str, host: str, backend: rterm.Backend, session: Option<str>) -> rterm.place.Place needs {
+    std.sys.Env,
+    std.sys.Random,
+} {
+    let place = rterm.place.Place.new(user, host, backend, session.clone())
+    place.fingerprint = .Some("SHA256:NODE")
+    place
+}
+
+fn find_place(store: AppStore, id: std.Uuid) -> rterm.place.Place needs { std.sys.Env, std.sys.Random } {
+    for place in store.places {
+        if place.id == id {
+            return place.clone()
+        }
+    }
+    rterm.place.Place.new("", "", rterm.Backend.Herdr, .None)
+}
+
+test "add local place defaults user and persists" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let id = store.add_local_place("")
+        let place = find_place(store, id)
+        assert place.is_local()
+        assert place.user == "ada"
+        assert store.selected_id == .Some(id)
+    }
+}
+
+test "remember route marks one last route" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let id = store.places[0u64].id
+        store.remember_route(id, rterm.route.Route.direct("riverwood"))
+        store.remember_route(id, rterm.route.Route.mdns("riverwood.local"))
+        let place = find_place(store, id)
+        let count = 0u64
+        let last_host = ""
+        for route in place.routes {
+            if route.last {
+                count = count + 1u64
+                last_host = route.host.clone()
+            }
+        }
+        assert count == 1u64
+        assert last_host == "riverwood.local"
+    }
+}
+
+test "add endpoint creates a node and shares routes across tabs" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let before = store.places.len()
+        let id = store.add_endpoint(
+            "ada",
+            "riverwood",
+            "SHA256:NEW",
+            rterm.route.Route.mdns("riverwood.local"),
+        )
+        assert store.places.len() == before + 1u64
+        assert store.selected_id == .Some(id)
+        let place = find_place(store, id)
+        assert place.endpoint_host() == "riverwood"
+        assert place.fingerprint == .Some("SHA256:NEW")
+        assert place.routes.len() == 2u64
+        assert place.routes[0u64].host == "riverwood"
+        assert !place.routes[0u64].last
+        assert place.routes[1u64].host == "riverwood.local"
+        assert place.routes[1u64].last
+
+        let herdr = place.clone()
+        let tmux_id = store.add_session(id, rterm.Backend.Tmux, "dev")
+        assert tmux_id != id
+        assert store.places.len() == before + 2u64
+        let tabs = store.node_tabs(id)
+        assert tabs.len() == 2u64
+        store.add_endpoint("ada", "riften", "SHA256:NEW", rterm.route.Route.mdns("riften.local"))
+        assert store.places.len() == before + 2u64
+        for tab in store.places {
+            let fp_ok = tab.fingerprint == .Some("SHA256:NEW")
+            if fp_ok {
+                let has = for route in tab.routes {
+                    if route.host == "riften.local" && route.last {
+                        break true
+                    }
+                } else {
+                    false
+                }
+                assert has
+            }
+        }
+        let reused = store.add_session(id, rterm.Backend.Tmux, "dev")
+        assert reused == tmux_id
+        assert herdr.id == id
+    }
+}
+
+test "add endpoint adopts unpinned duplicate and absorbs same access" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let pinned_place = pinned("ada", "riverwood", rterm.Backend.Herdr, .None)
+        let stale = rterm.place.Place.new("ada", "riverwood", rterm.Backend.Herdr, .None)
+        stale.routes.push(rterm.route.Route.mdns("riverwood.local"))
+        let list: Vec<rterm.place.Place> = Vec.new()
+        list.push(pinned_place.clone())
+        list.push(stale.clone())
+        store.places = list
+        let id = store.add_endpoint(
+            "ada",
+            "riverwood",
+            "SHA256:NODE",
+            rterm.route.Route.direct("riverwood"),
+        )
+        assert id == pinned_place.id
+        assert store.places.len() == 1u64
+        assert store.places[0u64].routes.len() >= 2u64
+    }
+}
+
+test "normalize places folds duplicates and shares routes" {
+    provide { std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let herdr = pinned("ada", "riverwood", rterm.Backend.Herdr, .None)
+        let tmux = pinned("ada", "riverwood", rterm.Backend.Tmux, .Some("dev"))
+        tmux.routes.push(rterm.route.Route.mdns("riverwood.local"))
+        let list: Vec<rterm.place.Place> = Vec.new()
+        list.push(herdr)
+        list.push(tmux)
+        let normalized = normalize_places(list)
+        assert normalized.len() == 2u64
+        for place in normalized {
+            let has_mdns = for route in place.routes {
+                if route.host == "riverwood.local" {
+                    break true
+                }
+            } else {
+                false
+            }
+            assert has_mdns
+        }
+        let stale = rterm.place.Place.new("ada", "riverwood", rterm.Backend.Herdr, .None)
+        let node = pinned("ada", "riverwood", rterm.Backend.Herdr, .None)
+        let list2: Vec<rterm.place.Place> = Vec.new()
+        list2.push(stale.clone())
+        list2.push(node)
+        let normalized2 = normalize_places(list2)
+        assert normalized2.len() == 1u64
+        assert normalized2[0u64].id == stale.id
+        assert normalized2[0u64].fingerprint == .Some("SHA256:NODE")
+    }
+}
+
+test "save editor keeps routes and pin" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let editor_routes: Vec<rterm.route.Route> = Vec.new()
+        editor_routes.push(rterm.route.Route.mdns("riverwood.local"))
+        store.editor = .Some(PlaceEditorState {
+            origin_id: .None,
+            user: "ada",
+            host: "riverwood",
+            backend: rterm.Backend.Herdr,
+            session: "",
+            label: "",
+            routes: editor_routes,
+            fingerprint: "SHA256:C8olMcLxERkizT4dlzO1z85UVxdq",
+        })
+        store.save_editor()
+        let saved = store.places[store.places.len() - 1u64].clone()
+        assert saved.routes.len() == 2u64
+        assert saved.routes[0u64].host == "riverwood"
+        assert saved.routes[0u64].last
+        assert saved.fingerprint == .Some("SHA256:C8olMcLxERkizT4dlzO1z85UVxdq")
+        let reloaded = test_store(base)
+        let place = find_place(reloaded, saved.id)
+        assert place.fingerprint == saved.fingerprint
+        assert place.routes.len() == 2u64
+    }
+}
+
+test "learning fingerprint folds duplicate and keeps pin" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let node = pinned("ada", "riverwood", rterm.Backend.Herdr, .None)
+        let unpinned = rterm.place.Place.new("ada", "riverwood", rterm.Backend.Herdr, .None)
+        let list: Vec<rterm.place.Place> = Vec.new()
+        list.push(node)
+        list.push(unpinned.clone())
+        store.places = list
+        store.learn_fingerprint(unpinned.id, "SHA256:NODE")
+        assert store.places.len() == 1u64
+        assert store.places[0u64].id == unpinned.id
+        store.learn_fingerprint(unpinned.id, "SHA256:OVERWRITE")
+        assert store.places[0u64].fingerprint == .Some("SHA256:NODE")
+    }
+}
+
+test "connect timeout retries then gives up and progress survives reconnect" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let id = store.places[0u64].id
+        store.select(id)
+        assert store.attaches.lookup(id) is .Some(_)
+        let progress = store.connect_progress(id) ?? rterm.progress.ConnectProgress.new()
+        assert progress.is_visible()
+        store.note_connect_timeout(id, .None)
+        let attach = store.attaches.lookup(id) ?? rterm.attach.PlaceAttach.new()
+        assert attach.connect_attempt() == 2u32
+        assert attach.generation() == 1u32
+        store.ingest_trace(id, "debug1: Connecting to remote.example [10.0.0.2] port 22.")
+        store.ingest_trace(id, "debug1: Connection established.")
+        let prog2 = store.connect_progress(id) ?? rterm.progress.ConnectProgress.new()
+        assert prog2.crumbs().len() == 2u64
+        store.reconnect(id)
+        let prog3 = store.connect_progress(id) ?? rterm.progress.ConnectProgress.new()
+        assert prog3.crumbs().len() == 2u64
+        store.note_connect_timeout(id, .Some(99u32))
+        store.note_connect_timeout(id, .None)
+        store.note_connect_timeout(id, .None)
+        store.note_connect_timeout(id, .None)
+        let attach2 = store.attaches.lookup(id) ?? rterm.attach.PlaceAttach.new()
+        assert attach2.phase() == rterm.attach.Phase.Failed(rterm.attach.TIMED_OUT_MESSAGE)
+    }
+}
+
+test "move place reorders and delete selects next" {
+    provide { std.sys.SystemFs, std.sys.Env.Fixed(test_env()), std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.new_in("/tmp", "rterm-store")?
+        defer { std.r#test.TempDir.close_quiet(move tmp) }
+        let base = std.r#test.TempDir.path(tmp)
+        let store = test_store(base)
+        let first = store.places[0u64].id
+        let second = store.add_endpoint("ada", "secondary", "SHA256:SECOND", rterm.route.Route.direct("secondary.local"))
+        store.move_place(first, second)
+        assert store.places[0u64].id == second
+        assert store.places[1u64].id == first
+        store.delete(second)
+        assert store.places.len() == 1u64
+        assert store.selected_id == .Some(first)
+    }
+}
