@@ -29,6 +29,20 @@ if [[ -z "$ztarget" || -z "$prefix_dir" ]]; then
   exit 2
 fi
 
+# GoReleaser fans out target builds in parallel, but the Blood compiler shares
+# one workspace/cache directory and concurrent compiles race on its scratch
+# objects. Serialize only the actual target build so parallel GoReleaser tasks
+# do not corrupt each other's compilation.
+lock="$root/build/goreleaser/.blood-build.lock"
+mkdir -p "$(dirname "$lock")"
+if command -v flock >/dev/null 2>&1; then
+  exec 9>"$lock"
+  flock 9
+else
+  while ! mkdir "$lock.d" 2>/dev/null; do sleep 0.2; done
+  trap 'rmdir "$lock.d" 2>/dev/null || true' EXIT
+fi
+
 case "$ztarget" in
   x86_64-linux* | amd64-linux*) btarget=linux-amd64-appimage; tag=linux-amd64; arch=amd64 ;;
   aarch64-linux* | arm64-linux*) btarget=linux-arm64-appimage; tag=linux-arm64; arch=arm64 ;;
