@@ -3443,7 +3443,7 @@ pub fn run_ui(handle: u64) -> u8 needs {
             && now_ns >= probe.last_output_ns
             && now_ns - probe.last_output_ns <= 300_000_000u64
         std.hot.box_put<RtermUi>(handle, move probe)
-        r.set_idle_wait_ms(if streaming { 4u64 } else { 16u64 })
+        r.set_idle_wait_ms(if streaming { 2u64 } else { 16u64 })
         if !r.next(mut state, shell_runner, draw_runner, on_runner) {
             break
         }
