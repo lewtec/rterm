@@ -128,6 +128,7 @@ pub struct LivePane {
     pub saw_output: bool,
     pub tx_pending: std.bytes.Bytes,
     pub tx_off: u64,
+    pub parked_rx: std.bytes.Bytes,
 }
 
 pub struct RtermUi {
@@ -934,6 +935,7 @@ fn attach_place(
         saw_output: false,
         tx_pending: std.bytes.Bytes.new(),
         tx_off: 0u64,
+        parked_rx: std.bytes.Bytes.new(),
     })
     reset_pane_view(mut state, true)
     state.notice = .None
@@ -1217,10 +1219,62 @@ fn poll_entry(
         state.resize_committed_rows = final_grid.rows
         changed = true
     }
-    std.bytes.Bytes.clear(mut state.rx)
     let limits = ui.terminal.KittyTransferLimits.none()
     let mut_exit: Option<pty.ExitStatus> = .None
     let had_data = false
+    if !active {
+        let parked_len = entry.parked_rx.view_of().len
+        if parked_len < 262_144u64 {
+            let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut entry.parked_rx)
+            match read_result {
+                .Ok(ui.terminal.PollRead.Ready(_)) => (),
+                .Ok(ui.terminal.PollRead.Pending) => (),
+                .Ok(ui.terminal.PollRead.Eof) => {
+                    mut_exit = entry.session.try_wait()
+                    if mut_exit is .None { mut_exit = .Some(pty.ExitStatus.Unknown) }
+                    changed = true
+                },
+                .Err(_) => {
+                    mut_exit = entry.session.try_wait()
+                    if mut_exit is .None { mut_exit = .Some(pty.ExitStatus.Unknown) }
+                    changed = true
+                },
+            }
+        }
+        if mut_exit is .None {
+            if entry.session.try_wait() is .Some(status) {
+                mut_exit = .Some(status)
+                changed = true
+            }
+        }
+        flush_entry_tx(mut entry)
+        let id = entry.place_id
+        let generation = entry.generation
+        match mut_exit {
+            .Some(status) => {
+                let code: Option<i32> = match pty.ExitStatus.code(status) {
+                    .Some(value) => .Some(value.to_i32()),
+                    .None => .None,
+                }
+                state.store.handle_exit(id, code, .Some(generation))
+                let session = entry.session
+                let _ = ui.terminal.LocalSession.close(move session)
+                return (.None, true)
+            },
+            .None => return (.Some(move entry), changed),
+        }
+    }
+    std.bytes.Bytes.clear(mut state.rx)
+    if entry.parked_rx.view_of().len > 0u64 {
+        let actions: Vec<ui.terminal.PaneAction> = Vec.new()
+        let parked_data = entry.parked_rx.view_of()
+        entry.pane.feed_local(parked_data, now_ns, limits, mut actions)
+        entry = handle_pane_actions(move entry, host, move actions, now_ns)
+        entry.parked_rx.clear()
+        entry.pane.mark_presented()
+        had_data = true
+        changed = true
+    }
     let read_chunks = 0u64
     let read_open = true
     while read_open && read_chunks < 8u64 {
@@ -1267,7 +1321,11 @@ fn poll_entry(
             state.store.note_tty(entry.place_id)
         }
         had_data = true
-        if active { changed = true }
+        changed = true
+    }
+    if had_data && !entry.saw_output {
+        entry.saw_output = true
+        state.store.note_tty(entry.place_id)
     }
     if mut_exit is .None {
         if entry.session.try_wait() is .Some(status) {
@@ -2376,9 +2434,8 @@ fn window_control_button(
 }
 
 fn draw_header(state: RtermUi, mut v: ui.View<Msg>) {
-    let header_bg = v.style(ui.Style { bg: .Some(c_bg()) })
     let secondary = ui.kit.ButtonStyle { kind: .Secondary, size: .Sm, radius: 6.0 }
-    v.col("header_wrap", ui.Box { w: .Fill, h: .Hug, style: header_bg }, |mut v| {
+    v.col("header_wrap", ui.Box { w: .Fill, h: .Hug }, |mut v| {
         v.row("header", ui.Box {
             w: .Fill
             h: .Fixed { pt: HEADER_H }
@@ -2539,8 +2596,7 @@ fn draw_pane_area(mut state: RtermUi, mut v: ui.View<Msg>) {
     let view_h = v.height()
     let banner_h: f32 = if banner_visible(state) { BANNER_H } else { 0.0 }
     let pane_h = view_h - HEADER_H - HEADER_LINE_H - banner_h
-    let pane_st = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0B0C0Fu32, 1.0)) })
-    v.col("pane_area", ui.Box { w: .Fill, h: .Fill, style: pane_st }, |mut v| {
+    v.col("pane_area", ui.Box { w: .Fill, h: .Fill }, |mut v| {
         let place = match state.store.selected_place() {
             .Some(value) => value
             .None => {
