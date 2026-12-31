@@ -3,7 +3,7 @@
 # the pure-Blood WindowHost backends and the zig-cc self-driver used for every
 # target. No host Rust toolchain or Apple/Android SDK is required.
 [tools]
-"github:anomalyco/blood" = "0.0.26"
+"github:anomalyco/blood" = "0.0.28"
 zig = "0.16.0"
 # Go is only for packaging/dmg: the pure-Go HFS+ and .DS_Store writer that
 # builds the installer DMG on any host.
@@ -15,7 +15,7 @@ svu = "3.4.4"
 description = "Fetch Blood dependencies and prepare the zig/bloody-apps toolchain"
 run = '''
 set -euo pipefail
-blood pkg fetch --locked 2>/dev/null || blood pkg lock --offline 2>/dev/null || true
+blood pkg fetch
 bash scripts/prepare-bloody-cc.sh >/dev/null
 go -C packaging/dmg mod download
 '''
@@ -50,7 +50,7 @@ description = "Lint the packager and build a DMG from a stub app"
 run = '''
 set -euo pipefail
 unformatted="$(gofmt -l packaging/dmg)"
-if [[ -n "$unformatted" ]]; then
+if [ -n "$unformatted" ]; then
   echo "package:check: gofmt needed:" >&2
   echo "$unformatted" >&2
   exit 1

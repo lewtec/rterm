@@ -58,10 +58,18 @@ if [[ -z "$lib_dir" || ! -d "$lib_dir" ]]; then
 fi
 
 mkdir -p "$prefix/bin" "$prefix/include"
-stamp="zig=$zig_bin|lib=$lib_dir|version=$zig_version"
+stamp="v2|zig=$zig_bin|lib=$lib_dir|version=$zig_version"
 if [[ ! -d "$prefix/include/zig-lib" || "$(cat "$prefix/zig.stamp" 2>/dev/null || true)" != "$stamp" ]]; then
   rm -rf "$prefix/include/zig-lib"
-  cp -al "$lib_dir" "$prefix/include/zig-lib" 2>/dev/null || cp -a "$lib_dir" "$prefix/include/zig-lib"
+  tmp_zig_lib="$prefix/include/.zig-lib.tmp.$$"
+  rm -rf "$tmp_zig_lib"
+  # Hard-link when possible; a cross-filesystem -al attempt can leave a
+  # partial tree behind, so fall back to a fresh recursive copy.
+  if ! cp -al "$lib_dir" "$tmp_zig_lib" 2>/dev/null; then
+    rm -rf "$tmp_zig_lib"
+    cp -a "$lib_dir" "$tmp_zig_lib"
+  fi
+  mv "$tmp_zig_lib" "$prefix/include/zig-lib"
   printf '%s\n' "$stamp" > "$prefix/zig.stamp"
 fi
 
@@ -171,14 +179,14 @@ if [[ ! -f "$src/package.blood" ]]; then
   mv "$tmp" "$src"
 fi
 
-# Blood 0.0.26 encodes TextRun.size_milli in 1/64 pt, while this bloody-apps
+# Blood 0.0.28 encodes TextRun.size_milli in 1/64 pt, while this bloody-apps
 # snapshot decodes it as 1/16 pt (4x oversized glyphs). Patch the embedded
 # pure-Blood hosts in the cached source before building the CLI.
 patch_host() {
   local file="$1" pattern="$2" replacement="$3"
   perl -0pi -e "s{\Q$pattern\E}{$replacement}g" "$file"
   if ! grep -Fq "$replacement" "$file"; then
-    echo "prepare-bloody-cc: failed to patch $file for Blood 0.0.26 text ABI" >&2
+    echo "prepare-bloody-cc: failed to patch $file for Blood 0.0.28 text ABI" >&2
     exit 1
   fi
 }
