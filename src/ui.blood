@@ -10,6 +10,71 @@ pub extern service WindowChrome {
     fn drag_end(host: u64) -> u64 = "blood_ui_window_drag_end"
 }
 
+/// UI loop pacing constants.
+pub const STREAMING_OUTPUT_WINDOW_NS: u64 = 300_000_000u64
+pub const STREAMING_FRAME_NS: u64 = 6_000_000u64
+pub const STREAMING_WAIT_MS: u64 = 2u64
+pub const IDLE_WAIT_MS: u64 = 16u64
+
+/// Session I/O bounds.
+pub const PTY_READ_CHUNKS: u64 = 8u64
+pub const PARKED_RX_LIMIT: u64 = 262_144u64
+pub const TX_CHUNK_BYTES: u64 = 65_536u64
+pub const TX_INFLIGHT_LIMIT: u64 = 262_144u64
+
+@derive(Copy, Eq)
+pub enum FrameState {
+    Clean,
+    Dirty,
+}
+
+@derive(Copy, Eq)
+pub enum PollMode {
+    Idle,
+    Streaming,
+}
+
+/// Coalesces terminal output into display-paced redraws while keeping the
+/// host wait short during active output. Pure and unit-tested.
+@derive(Copy)
+pub struct FramePacer {
+    state: FrameState,
+    mode: PollMode,
+    last_redraw_ns: u64,
+}
+
+pub fn FramePacer.idle() -> FramePacer {
+    FramePacer {
+        state: FrameState.Clean,
+        mode: PollMode.Idle,
+        last_redraw_ns: 0u64,
+    }
+}
+
+pub fn FramePacer.observe(
+    pacer: FramePacer,
+    changed: bool,
+    now_ns: u64,
+    last_output_ns: u64,
+) -> (FramePacer, bool, u64) {
+    let streaming = last_output_ns != 0u64
+        && now_ns >= last_output_ns
+        && now_ns - last_output_ns <= STREAMING_OUTPUT_WINDOW_NS
+    let mode = if streaming { PollMode.Streaming } else { PollMode.Idle }
+    let state = if changed { FrameState.Dirty } else { pacer.state }
+    let min_frame_ns = if streaming { STREAMING_FRAME_NS } else { 0u64 }
+    let due = (state is .Dirty)
+        && now_ns >= pacer.last_redraw_ns
+        && now_ns - pacer.last_redraw_ns >= min_frame_ns
+    let next = FramePacer {
+        state: if due { FrameState.Clean } else { state },
+        mode,
+        last_redraw_ns: if due { now_ns } else { pacer.last_redraw_ns },
+    }
+    let wait_ms = if streaming { STREAMING_WAIT_MS } else { IDLE_WAIT_MS }
+    (next, due, wait_ms)
+}
+
 @derive(Copy, Eq)
 enum ClipboardChord {
     Copy,
@@ -1012,9 +1077,9 @@ fn flush_entry_tx(mut entry: LivePane) needs { pty.PtySys, std.os.Libc } {
         let _ = try { entry.session.flush_tx()? }
     }
     let pending_len = entry.tx_pending.view_of().len
-    if entry.tx_off < pending_len && entry.session.pending_tx_len() < 262144u64 {
+    if entry.tx_off < pending_len && entry.session.pending_tx_len() < TX_INFLIGHT_LIMIT {
         let remain = pending_len - entry.tx_off
-        let take = if remain > 65536u64 { 65536u64 } else { remain }
+        let take = if remain > TX_CHUNK_BYTES { TX_CHUNK_BYTES } else { remain }
         let chunk_copy = std.bytes.Bytes.with_capacity(take)
         chunk_copy.push_bytes(entry.tx_pending.view_of()[entry.tx_off .. entry.tx_off + take])
         let sent_ok = match try { entry.session.send(chunk_copy.view_of())? } {
@@ -1224,7 +1289,7 @@ fn poll_entry(
     let had_data = false
     if !active {
         let parked_len = entry.parked_rx.view_of().len
-        if parked_len < 262_144u64 {
+        if parked_len < PARKED_RX_LIMIT {
             let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut entry.parked_rx)
             match read_result {
                 .Ok(ui.terminal.PollRead.Ready(_)) => (),
@@ -1272,12 +1337,16 @@ fn poll_entry(
         entry = handle_pane_actions(move entry, host, move actions, now_ns)
         entry.parked_rx.clear()
         entry.pane.mark_presented()
+        if !entry.saw_output {
+            entry.saw_output = true
+            state.store.note_tty(entry.place_id)
+        }
         had_data = true
         changed = true
     }
     let read_chunks = 0u64
     let read_open = true
-    while read_open && read_chunks < 8u64 {
+    while read_open && read_chunks < PTY_READ_CHUNKS {
         let read_result: Result<ui.terminal.PollRead, std.sys.IoError> = try entry.session.poll_read(mut state.rx)
         match read_result {
             .Ok(ui.terminal.PollRead.Ready(n)) => {
@@ -1322,10 +1391,6 @@ fn poll_entry(
         }
         had_data = true
         changed = true
-    }
-    if had_data && !entry.saw_output {
-        entry.saw_output = true
-        state.store.note_tty(entry.place_id)
     }
     if mut_exit is .None {
         if entry.session.try_wait() is .Some(status) {
@@ -3536,24 +3601,19 @@ pub fn run_ui(handle: u64) -> u8 needs {
     r.set_idle_wait_ms(16u64)
     let state = handle
     let opened = false
-    let pending_redraw = false
-    let last_redraw_ns = 0u64
+    let pacer = FramePacer.idle()
     while true {
         let changed = poll_background(handle)
         let now_ns = std.sys.Clock.now()
         let probe = std.hot.box_take<RtermUi>(handle)
-        let streaming = probe.last_output_ns != 0u64
-            && now_ns >= probe.last_output_ns
-            && now_ns - probe.last_output_ns <= 300_000_000u64
+        let last_output_ns = probe.last_output_ns
         std.hot.box_put<RtermUi>(handle, move probe)
-        if changed { pending_redraw = true }
-        let min_frame_ns = if streaming { 6_000_000u64 } else { 0u64 }
-        if pending_redraw && now_ns >= last_redraw_ns && now_ns - last_redraw_ns >= min_frame_ns {
+        let (next_pacer, due, wait_ms) = pacer.observe(changed, now_ns, last_output_ns)
+        pacer = move next_pacer
+        if due {
             r.invalidate(ui.app.MAIN)
-            pending_redraw = false
-            last_redraw_ns = now_ns
         }
-        r.set_idle_wait_ms(if streaming { 2u64 } else { 16u64 })
+        r.set_idle_wait_ms(wait_ms)
         if !r.next(mut state, shell_runner, draw_runner, on_runner) {
             break
         }
