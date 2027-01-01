@@ -8,7 +8,7 @@ zig = "0.16.0"
 # Go is only for packaging/dmg: the pure-Go HFS+ and .DS_Store writer that
 # builds the installer DMG on any host.
 go = "1.27.4"
-goreleaser = "2.20.3"
+goreleaser = "2.20.7"
 svu = "3.4.4"
 
 [tasks.install]
