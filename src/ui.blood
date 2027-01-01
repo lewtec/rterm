@@ -1142,7 +1142,7 @@ fn handle_pane_actions(
         .Some(text) => {
             if text.len > 0u64 {
                 let next: Vec<ui.terminal.PaneAction> = Vec.new()
-                entry.pane.handle_input(ui.terminal.PaneInput.Paste(text), now_ns, mut next)
+                paste_into_pane(mut entry.pane, text, now_ns, mut next)
                 let _ = send_actions(mut entry, host, move next)
             }
         },
@@ -1179,6 +1179,56 @@ fn vt_button(button: u8) -> vt.MouseButton {
     }
 }
 
+fn pane_strip_trailing_newlines(text: str) -> str {
+    let end = text.len
+    while end > 0u64 {
+        let b = text.byte(end - 1u64)
+        if b == 10u8 || b == 13u8 {
+            end -= 1u64
+        } else {
+            break
+        }
+    }
+    text[0u64..end].clone()
+}
+
+fn note_pane_paste_activity(mut pane: ui.terminal.PaneState, now_ns: u64) {
+    pane.last_activity_ns = now_ns
+    pane.blink_epoch_ns = now_ns
+    if !pane.cursor_blink_on {
+        pane.cursor_blink_on = true
+        pane.dirty = true
+    }
+}
+
+/// Encodes clipboard text straight into the terminal's paste stream. rterm never opens
+/// ui.terminal's SafePaste modal: SPEC requires ⌘V with text to paste into the process.
+fn paste_into_pane(
+    mut pane: ui.terminal.PaneState,
+    text: str,
+    now_ns: u64,
+    mut actions: Vec<ui.terminal.PaneAction>,
+) {
+    if pane.overlay is .Find(_) {
+        pane.handle_input(ui.terminal.PaneInput.Paste(text.clone()), now_ns, mut actions)
+        return
+    }
+    if pane.has_pending_snapshot() {
+        pane.flush_snapshot()
+    }
+    note_pane_paste_activity(mut pane, now_ns)
+    if text.len() == 0u64 {
+        actions.push(ui.terminal.PaneAction.RequestPaste)
+        return
+    }
+    let bracketed: bool = pane.term.modes().bracketed_paste
+    let candidate = if bracketed { text } else { pane_strip_trailing_newlines(text) }
+    let out = pane.term.encode_paste(candidate)
+    if out.len() > 0u64 {
+        actions.push(ui.terminal.PaneAction.SendBytes(move out))
+    }
+}
+
 fn dispatch_pane_input(
     mut state: RtermUi,
     input: ui.terminal.PaneInput,
@@ -1195,7 +1245,10 @@ fn dispatch_pane_input(
     match old {
         .Some(entry) => {
             let actions: Vec<ui.terminal.PaneAction> = Vec.new()
-            entry.pane.handle_input(input, now_ns, mut actions)
+            match input {
+                .Paste(text) => paste_into_pane(mut entry.pane, text, now_ns, mut actions),
+                other => entry.pane.handle_input(other, now_ns, mut actions),
+            }
             let updated = handle_pane_actions(move entry, host, move actions, now_ns)
             put_live(mut state, move updated)
         },
@@ -1337,7 +1390,6 @@ fn poll_entry(
         entry.pane.feed_local(parked_data, now_ns, limits, mut actions)
         entry = handle_pane_actions(move entry, host, move actions, now_ns)
         entry.parked_rx.clear()
-        entry.pane.mark_presented()
         if !entry.saw_output {
             entry.saw_output = true
             state.store.note_tty(entry.place_id)
@@ -1385,7 +1437,6 @@ fn poll_entry(
         let data = state.rx.view_of()
         entry.pane.feed_local(data, now_ns, limits, mut actions)
         entry = handle_pane_actions(move entry, host, move actions, now_ns)
-        entry.pane.mark_presented()
         if !entry.saw_output {
             entry.saw_output = true
             state.store.note_tty(entry.place_id)

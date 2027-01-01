@@ -1,0 +1,35 @@
+namespace rterm.app
+
+fn paste_action_bytes(actions: Vec<ui.terminal.PaneAction>) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for action in actions {
+        if action is ui.terminal.PaneAction.SendBytes(bytes) {
+            out.push_bytes(bytes.view_of())
+        }
+    }
+    out.to_str() ?? ""
+}
+
+test "multiline paste sends immediately and keeps the pane usable" {
+    let pane: ui.terminal.PaneState = ui.terminal.PaneState.new(10u64, 40u64, .Dark)
+    let first: Vec<ui.terminal.PaneAction> = Vec.new()
+    paste_into_pane(mut pane, "a\nb", 10u64, mut first)
+    assert paste_action_bytes(first) == "a\rb"
+    let second: Vec<ui.terminal.PaneAction> = Vec.new()
+    paste_into_pane(mut pane, "c\nd", 20u64, mut second)
+    assert paste_action_bytes(second) == "c\rd"
+}
+
+test "direct paste strips trailing newlines only when bracketed paste is off" {
+    let pane: ui.terminal.PaneState = ui.terminal.PaneState.new(10u64, 40u64, .Dark)
+    let plain: Vec<ui.terminal.PaneAction> = Vec.new()
+    paste_into_pane(mut pane, "echo hi\n", 10u64, mut plain)
+    assert paste_action_bytes(plain) == "echo hi"
+
+    let feed: Vec<ui.terminal.PaneAction> = Vec.new()
+    let mode_bytes = std.bytes.of_str("\x1b[?2004h")
+    pane.feed(mode_bytes.view_of(), 20u64, mut feed)
+    let bracketed: Vec<ui.terminal.PaneAction> = Vec.new()
+    paste_into_pane(mut pane, "a\n", 30u64, mut bracketed)
+    assert paste_action_bytes(bracketed) == "\x1b[200~a\n\x1b[201~"
+}
