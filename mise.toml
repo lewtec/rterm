@@ -3,7 +3,7 @@
 # the pure-Blood WindowHost backends and the zig-cc self-driver used for every
 # target. No host Rust toolchain or Apple/Android SDK is required.
 [tools]
-"github:anomalyco/blood" = "0.0.28"
+"github:anomalyco/blood" = "0.0.30"
 zig = "0.16.0"
 # Go is only for packaging/dmg: the pure-Go HFS+ and .DS_Store writer that
 # builds the installer DMG on any host.
